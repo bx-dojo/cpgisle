@@ -1,0 +1,528 @@
+# cpgisle — Design
+
+Status: **agreed in planning session (2026-11-23)**. Items marked **[OPEN]** are
+listed in `docs/HANDOFF.md` → *Open questions*. Items marked **[VERIFY]** must be
+checked against the cited primary source before implementation.
+
+`cpgisle` is a working name (see HANDOFF open questions).
+
+---
+
+## 1. Goals and non-goals
+
+### Goals
+1. Detect CpG islands (CGIs) in DNA sequences with **pluggable algorithms**:
+   UCSC-style running score, threshold/sliding-window (Gardiner-Garden & Frommer,
+   Takai & Jones, custom), CpGcluster-style distance clustering, and later HMM.
+2. **Flexible input** (FASTA in many compressions, indexed FASTA, 2bit, stdin) and
+   **flexible output** (BED, UCSC `cpgIslandExt` table, TSV, GFF3, JSON/NDJSON,
+   bedGraph; bigBed/bigWig later).
+3. **Annotation**: CpG shores, shelves, optional open sea; **merging** of nearby
+   islands; **clustering** (grouping) of nearby islands.
+4. **Multithreaded**: contig-level parallelism first, intra-contig chunking later.
+5. **Deterministic**: identical output regardless of thread count or chunk size.
+6. A UCSC-compatible mode that can be validated against the UCSC hg38
+   `cpgIslandExt` track.
+
+### Non-goals (for now)
+- Methylation data analysis (bisulfite reads, DMRs). We work on sequence only.
+- GUI / web server.
+- Gene/TSS annotation of islands (users can use bedtools/annotatr downstream).
+
+---
+
+## 2. Repository layout (Cargo workspace)
+
+```
+cpgisle/
+├── Cargo.toml                 # [workspace], shared lints/profile
+├── CLAUDE.md
+├── docs/                      # DESIGN, ALGORITHMS, MILESTONES, PRIOR_ART, HANDOFF
+├── crates/
+│   ├── cpgisle-core/          # pure logic, NO file I/O, no clap
+│   │   └── src/
+│   │       ├── seq.rs         # ContigView, normalization, mask policy
+│   │       ├── region.rs      # Interval, Feature, FeatureKind, IslandStats
+│   │       ├── stats.rs       # composition counting, obs/exp formulas, GenomeStats
+│   │       ├── detect/        # Detector trait + one module per algorithm
+│   │       │   ├── mod.rs
+│   │       │   ├── ucsc.rs
+│   │       │   ├── window.rs
+│   │       │   ├── cpgcluster.rs
+│   │       │   └── hmm.rs     # M7
+│   │       ├── annotate/      # flanks (shores/shelves/open sea), merge, cluster
+│   │       ├── pipeline.rs    # per-contig processing: detect → postprocess → features
+│   │       └── chunk.rs       # M6 intra-contig chunking + reconciliation
+│   ├── cpgisle-io/            # readers & writers, format sniffing, compression
+│   │   └── src/
+│   │       ├── input/         # fasta.rs, indexed.rs, twobit.rs, sniff.rs
+│   │       └── output/        # bed.rs, ucsc.rs, tsv.rs, gff3.rs, json.rs, bedgraph.rs
+│   └── cpgisle/               # the binary: CLI (clap), scheduling, logging
+│       └── src/
+│           ├── main.rs
+│           ├── cli.rs
+│           └── run.rs         # producer → workers → ordered collector
+├── tests/data/                # small synthetic fixtures (committed)
+├── scripts/                   # fetch_validation_data.sh, validate_ucsc.sh, simulate.py …
+└── benches/
+```
+
+Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. `core` must never
+depend on `io`. This keeps algorithms unit-testable on `&[u8]` slices.
+
+---
+
+## 3. Coordinates and conventions (invariants)
+
+- **Internal coordinates are 0-based, half-open `[start, end)`**, `u64`.
+- Converted only at the edge: GFF3 writes `start+1 .. end` (1-based closed).
+- **A CpG at position `i`** means `seq[i] == b'C' && seq[i+1] == b'G'`. A CpG is
+  *inside* `[s, e)` iff `s <= i && i + 1 < e` (both bases inside).
+- **North / south**: north = lower coordinate side (upstream on the reference `+`
+  strand), south = higher coordinate side. Islands are unstranded (`.`).
+- Output is sorted by **input contig order**, then `start`, then `end`, then kind.
+- Feature IDs are assigned **after** sorting, in the collector, so they are
+  deterministic: `cgi_000001`, `shore_000001`, `cluster_000001`, … (global counter
+  per kind across the whole run).
+
+---
+
+## 4. Sequence model
+
+```rust
+/// Normalized, read-only view of one contig (or chunk of one).
+pub struct ContigView<'a> {
+    pub name: &'a str,
+    pub seq: &'a [u8],     // normalized bytes: A C G T N only (uppercase)
+    pub offset: u64,       // 0 for whole contigs; chunk start for chunks (M6)
+    pub contig_len: u64,   // full contig length (for clipping flanks)
+}
+```
+
+Normalization at load time (in `core::seq::normalize`, applied by readers):
+- `a c g t` → uppercase unless `MaskPolicy::SoftToN`.
+- `MaskPolicy::Ignore` (default): lowercase is treated as normal sequence.
+- `MaskPolicy::SoftToN`: lowercase bases become `N` (simulates hard-masking).
+- Any non-ACGT byte (IUPAC codes, `N`, `n`, `-`) → `N`.
+- `N` never forms a CpG, counts towards length, counts as neither C nor G.
+  (Matches the "length = end - start" convention used by UCSC.) **[OPEN]** whether
+  to offer `--exclude-n-from-length`.
+
+Memory: 1 byte/base. hg38 chr1 ≈ 248 MB. Only contigs in flight are resident
+(see §8).
+
+---
+
+## 5. Core data model
+
+```rust
+pub enum FeatureKind { Island, Shore, Shelf, OpenSea, Cluster }
+pub enum Side { North, South }
+
+pub struct IslandStats {
+    pub length: u64,
+    pub cpg: u64,          // number of CpG dinucleotides inside
+    pub c: u64, pub g: u64, pub n: u64,
+    pub gc_fraction: f64,  // (c+g)/length
+    pub cpg_fraction: f64, // 2*cpg/length   (UCSC "perCpg"/100)
+    pub obs_exp: f64,      // per ObsExpFormula; 0.0 if c==0 || g==0
+}
+
+pub struct Feature {
+    pub contig_idx: u32,        // index into run's contig table (keeps sort cheap)
+    pub start: u64, pub end: u64,
+    pub kind: FeatureKind,
+    pub side: Option<Side>,                 // shores/shelves
+    pub parents: SmallVec<[u32; 2]>,        // island indices (within contig) for flanks/clusters
+    pub members: u32,                       // clusters: number of islands
+    pub stats: Option<IslandStats>,         // islands (and merged islands), optionally flanks
+    pub score: Option<f64>,                 // algorithm score (UCSC segment score, -log10 p, mean posterior)
+    pub p_value: Option<f64>,               // CpGcluster
+    pub algorithm: &'static str,
+}
+```
+
+**Single source of truth for statistics:** `IslandStats::compute(seq, start, end,
+formula)` recounts directly from the sequence. Every detector, merge step and the
+`annotate` subcommand uses it, so reported statistics are always consistent with
+the reported coordinates. (Island total length is small relative to the genome, so
+recounting is cheap; no genome-wide prefix-sum arrays.)
+
+Obs/exp formulas (`ObsExpFormula`):
+- `Ggf` (default; Gardiner-Garden & Frommer 1987, used by UCSC):
+  `cpg * length / (c * g)`
+- `Saxonov` (Saxonov et al. 2006): `cpg / (((c + g) / 2)^2 / length)`
+
+---
+
+## 6. Detector abstraction
+
+```rust
+pub trait Detector: Send + Sync {
+    fn name(&self) -> &'static str;
+
+    /// Detectors needing genome-wide statistics (e.g. CpGcluster distance
+    /// percentile, CpG frequency) return true; the runner then performs a
+    /// stats pre-pass and calls `prepare` once before any `detect`.
+    fn needs_genome_stats(&self) -> bool { false }
+    fn prepare(&mut self, _stats: &GenomeStats) -> Result<(), CoreError> { Ok(()) }
+
+    /// Detect islands in one contig (or chunk). Coordinates in the output are
+    /// relative to `view.seq` (the pipeline adds `view.offset`).
+    fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError>;
+
+    /// Context (bp) a chunk needs on each side for correct results (M6).
+    /// `None` = detector cannot be chunked safely; run whole contigs.
+    fn chunk_overlap(&self) -> Option<u64> { None }
+}
+
+pub struct DetectOutput {
+    pub islands: Vec<RawIsland>,         // sorted, non-overlapping
+    pub track: Option<ScoreTrack>,       // optional per-base / per-window scores (HMM posterior etc.)
+}
+pub struct RawIsland { pub start: u64, pub end: u64, pub score: Option<f64>, pub p_value: Option<f64> }
+
+pub enum ScoreTrack {
+    Dense { start: u64, step: u32, values: Vec<f32> },  // written as bedGraph (run-length merged)
+}
+```
+
+`GenomeStats` is produced by a parallel pre-pass and is **mergeable** (associative
+`merge(&mut self, other)`), so per-contig stats are computed in parallel and folded:
+
+```rust
+pub struct GenomeStats {
+    pub total_len: u64, pub n: u64, pub c: u64, pub g: u64, pub cpg: u64,
+    pub cpg_distance_hist: DistanceHistogram, // exact counts for d < 65_536, overflow bucket beyond
+    pub per_contig: Vec<ContigStats>,
+}
+```
+
+Dispatch via `Box<dyn Detector>` (once per contig — negligible); inner loops are
+monomorphic.
+
+Detectors shipped: `ucsc`, `window`, `cpgcluster` (v1); `hmm` (M7). Specs in
+`docs/ALGORITHMS.md`.
+
+Every detector's output must satisfy (enforced by `debug_assert!` and proptests):
+sorted, non-overlapping, `0 <= start < end <= len`.
+
+---
+
+## 7. Per-contig pipeline
+
+All post-processing is **per contig** and happens in the worker while the sequence
+is resident — no cross-contig state except `GenomeStats` and the final ID counter.
+
+```
+ContigView
+  → detector.detect()                     (RawIsland list)
+  → [merge]   if --merge-gap G            (union islands with gap <= G; recompute stats;
+                                           optionally re-filter, see ALGORITHMS §5)
+  → compute IslandStats for each island
+  → [flanks]  if --shores/--shelves/--open-sea
+  → [cluster] if --cluster-gap D
+  → Vec<Feature> (sorted)                 → collector
+```
+
+### 7.1 Flanks (shores, shelves, open sea)
+Defaults: shore width 2000 bp, shelf width 2000 bp (i.e. shelves 2–4 kb from the
+island). Both configurable.
+
+Algorithm (per contig, islands sorted):
+1. For each island `[s,e)`: north shore `[s-W1, s)`, south shore `[e, e+W1)`;
+   north shelf `[s-W1-W2, s-W1)`, south shelf `[e+W1, e+W1+W2)`. Clip to `[0, contig_len)`.
+2. Precedence **island > shore > shelf > open sea**: subtract all islands from
+   shores; subtract islands ∪ shores from shelves.
+3. Overlapping same-kind flanks from different islands are **merged** into one
+   feature whose `parents` lists all source islands (default; this equals the
+   common bedtools `slop | merge | subtract` recipe while keeping attribution).
+   `side` is set when all contributing pieces share a side, otherwise `None`.
+   **[OPEN]** offer `--flank-overlap midpoint` (split at midpoint between islands).
+4. Open sea (optional) = contig minus islands ∪ shores ∪ shelves.
+
+### 7.2 Merge
+`--merge-gap G`: islands whose gap `next.start - prev.end <= G` are replaced by
+their union. Stats recomputed. `--merge-refilter` re-applies the detector's
+acceptance thresholds to merged islands (if it has any) and keeps the originals
+when the merged region fails. Off by default. Merging changes the island set, so
+it runs **before** flanks and clustering.
+
+### 7.3 Cluster
+`--cluster-gap D` (single linkage): consecutive islands with gap `<= D` form a
+cluster. Islands are **not** modified; a `Cluster` feature spanning first-start to
+last-end is emitted with `members` and `parents`. `--cluster-min-members K`
+(default 2) suppresses smaller groups. Cluster stats (optional) are computed over
+the whole span.
+
+---
+
+## 8. Parallel execution model
+
+Runner lives in the binary crate (`run.rs`). Thread pool: `rayon` with
+`--threads N` (`0` = all logical cores, default).
+
+### 8.1 Sequential input (plain/compressed FASTA, stdin)
+```
+reader thread ──(bounded channel, cap = threads + 2)──▶ rayon workers ──▶ collector thread
+  reads contig i                                         pipeline(contig)     reorder buffer keyed by i,
+  normalizes                                                                  assigns IDs, writes
+```
+- Bounded channel caps resident sequences at ~`threads + 2` contigs.
+- Collector keeps a `BTreeMap<usize, Vec<Feature>>` and flushes in index order →
+  deterministic output while streaming.
+- Decompression is single-threaded in the reader (gzip is the likely bottleneck;
+  measure in M2; consider `--decompress-threads` with bgzip later).
+
+### 8.2 Random-access input (FASTA + .fai, bgzip + .fai/.gzi, 2bit)
+- Contig list known up front → schedule **largest first** (LPT) with
+  `par_iter` over contigs; each worker loads its own contig. Collector still
+  reorders by input order.
+
+### 8.3 Genome-stats pre-pass
+Only when `detector.needs_genome_stats()` and `--stats-scope genome` (default for
+CpGcluster). Random-access input: parallel pass over contigs. Sequential input:
+read the file twice (gz re-decompression cost is acceptable); for stdin, error out
+with a hint to use `--stats-scope contig`.
+
+### 8.4 Intra-contig chunking (M6)
+Contigs longer than `--chunk-size` (default 10 Mb, `0` = off) are split into
+chunks with `detector.chunk_overlap()` context on each side. Each chunk *owns*
+islands whose start lies in its core region; islands touching the extended edge
+are re-detected over the union of the two neighbouring chunks (or the chunk is
+grown and retried). Exact strategy is designed in M6; the **acceptance test is
+byte-identical output vs `--chunk-size 0`** on hg38 and on adversarial synthetic
+sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
+
+### 8.5 Determinism rules
+- No floating-point reduction whose order depends on scheduling (fold per contig,
+  then fold contigs in input order).
+- IDs assigned in collector only.
+- Tests run every end-to-end fixture with `--threads 1` and `--threads 8` and
+  compare bytes.
+
+---
+
+## 9. Input formats
+
+| Format | Detection | Access | Crate (candidate) | Milestone |
+|---|---|---|---|---|
+| FASTA (plain) | first byte `>` | sequential | `needletail` | M1 |
+| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features) | M1 (gz), M5 (rest) |
+| stdin `-` | sniffed | sequential | `needletail` | M1 |
+| FASTA + `.fai` | index present | random | `noodles-fasta` | M5 |
+| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | `noodles-fasta`, `noodles-bgzf` | M5 |
+| 2bit | magic `0x1A412743` | random | `twobit` **[VERIFY crate quality]** | M5 |
+| GenBank / EMBL | `LOCUS` / `ID` | sequential | `gb-io` | later / optional |
+
+- Format is sniffed from **content (magic bytes)**, not extension; `--input-format`
+  overrides.
+- Multiple input files allowed; contig names must be unique across all inputs
+  (error otherwise, `--allow-duplicate-names` renames with suffix — optional).
+- Contig filters: `--contigs chr1,chr2`, `--contigs-file`, `--exclude-regex`,
+  `--min-contig-length`.
+- Must handle: CRLF line endings, empty records, very long lines, lowercase, IUPAC.
+
+Before adding any crate: check maintenance status, license compatibility
+(MIT/Apache/BSD), and that it builds offline in the target environment.
+
+---
+
+## 10. Output formats and schemas
+
+Selected with `-f/--format`. Destination `-o/--output <path|->` (default stdout).
+Compression inferred from output extension: `.gz` → bgzip (via `noodles-bgzf`, so
+files are tabix-able). `--prefix P` writes one file per feature kind instead:
+`P.islands.<ext>`, `P.shores.<ext>`, `P.shelves.<ext>`, `P.opensea.<ext>`,
+`P.clusters.<ext>`, `P.track.bedgraph`.
+
+When multiple kinds go to one stream, formats with a type column use it; for BED
+the kind is encoded in `name`.
+
+### 10.1 `bed` (default)
+BED6: `chrom start end name score strand`
+- `name` = feature ID (`cgi_000001`, `shore_000003`, …).
+- `score` = 0–1000 integer: islands → `min(1000, round(obs_exp * 1000 / 1.5))`
+  **[OPEN: or 0]**; others 0.
+- `strand` = `.`
+- `--bed-extra` appends: `kind side parents length cpg gc_fraction obs_exp p_value`.
+
+### 10.2 `ucsc` (drop-in `cpgIslandExt` layout, islands only)
+Tab-separated, no header, columns in this exact order:
+
+| # | column | definition |
+|---|---|---|
+| 1 | bin | UCSC standard bin of `[start,end)` (see below) |
+| 2 | chrom | contig name |
+| 3 | chromStart | 0-based start |
+| 4 | chromEnd | end (exclusive) |
+| 5 | name | `CpG: <cpg>` |
+| 6 | length | `end - start` |
+| 7 | cpgNum | CpG count |
+| 8 | gcNum | C + G count |
+| 9 | perCpg | `100 * 2 * cpg / length`, 1 decimal |
+| 10 | perGc | `100 * (c+g) / length`, 1 decimal |
+| 11 | obsExp | GGF obs/exp, 2 decimals |
+
+**[VERIFY]** decimal precision and rounding against a downloaded
+`cpgIslandExt.txt.gz` row before freezing the writer.
+
+UCSC binning (standard scheme, coordinates < 512 Mb; use the extended scheme
+offset 4681 above that):
+```
+offsets = [585, 73, 9, 1, 0]      // 512+64+8+1, 64+8+1, 8+1, 1, 0
+sb = start >> 17; eb = (end - 1) >> 17
+for off in offsets { if sb == eb { return off + sb }; sb >>= 3; eb >>= 3 }
+error
+```
+
+### 10.3 `tsv` (full, with header)
+```
+#chrom start end id kind side parents members length cpg c g n gc_fraction cpg_fraction obs_exp score p_value algorithm
+```
+Empty fields are `.`. Floats: 4 decimals, p-values in `%e`-style.
+
+### 10.4 `gff3`
+`##gff-version 3`, 1-based closed coords, source `cpgisle`.
+- Island type `CpG_island` (Sequence Ontology SO:0000307).
+- Shores/shelves/open sea/cluster: types `CpG_shore`, `CpG_shelf`, `open_sea`,
+  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms.
+  **[OPEN]**
+- Attributes: `ID=…;Parent=…;cpg=…;gc=…;obs_exp=…;p_value=…`.
+
+### 10.5 `json` / `ndjson`
+`ndjson`: one object per feature (streaming-friendly). `json`: a single object
+`{ "tool": {...version, command line, parameters...}, "features": [...] }`.
+Field names identical to the TSV header.
+
+### 10.6 `bedgraph`
+For `ScoreTrack`s (HMM posterior) and the `profile` subcommand (sliding-window
+GC / obs/exp / CpG density). Consecutive equal values are run-length merged.
+
+### 10.7 Later
+bigBed / bigWig via the `bigtools` crate **[VERIFY]** (needs chrom sizes — we
+have them).
+
+### 10.8 Provenance
+Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
+containing tool version and the full parameter set. `--no-header` suppresses it.
+For BED, `--track-line` optionally writes a UCSC `track` line.
+
+---
+
+## 11. CLI
+
+```
+cpgisle detect   [OPTIONS] <INPUT>...    # find islands (+ optional annotation)
+cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
+                                         # flanks/merge/cluster for existing islands
+                                         # (stats need --genome; clipping needs sizes)
+cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table
+cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/TSV
+                 --window <BP> --step <BP> --metric <gc,obs-exp,cpg-density,cpg-count>
+cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
+```
+
+`detect` options (grouped in `--help`):
+
+```
+Algorithm
+  -a, --algorithm <ucsc|window|cpgcluster|hmm>   [default: ucsc]
+      --preset <ggf|takai-jones>                 window presets
+      --min-length <BP>  --min-gc <FRAC>  --min-obs-exp <RATIO>
+      --obs-exp-formula <ggf|saxonov>            [default: ggf]
+      --window <BP>  --window-mode <union|takai-jones>  --reevaluate   (window)
+      --cg-score <INT> [17]  --non-cg-score <INT> [-1]
+      --min-score <INT> [0]  --segment-mode <rt|reset> [rt]     (ucsc)
+      --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
+      --stats-scope <genome|contig> [genome]                    (cpgcluster)
+      --hmm-params <TOML>  --hmm-decode <viterbi|posterior>
+      --hmm-min-post <P> [0.5]  --hmm-break-n <BP> [1000]       (hmm, M7)
+Sequence
+      --mask <none|soft>             soft: lowercase → N         [default: none]
+      --contigs <LIST>  --contigs-file <FILE>  --exclude-regex <RE>
+      --min-contig-length <BP>  --input-format <auto|fasta|2bit>
+Annotation
+      --shores  --shore-width <BP> [2000]
+      --shelves --shelf-width <BP> [2000]
+      --open-sea
+      --merge-gap <BP>  --merge-refilter
+      --cluster-gap <BP>  --cluster-min-members <K> [2]
+Output
+  -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
+  -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line
+      --track <PATH>                 write ScoreTrack as bedGraph (hmm)
+Performance
+  -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off] (M6)
+General
+  -v/--verbose (repeatable)  -q/--quiet  --progress
+```
+
+Option validation happens in one place (`cli.rs` → `RunConfig`), producing
+actionable errors (e.g. `--preset` with `--algorithm ucsc` is an error).
+`--config <TOML>` mirroring the CLI is a nice-to-have (later).
+
+Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
+
+---
+
+## 12. Errors, logging, progress
+
+- `thiserror` enums in `core` and `io`; `anyhow` in the binary with context
+  (`"reading contig chr7 from hg38.fa.gz"`).
+- Logging: `tracing` + `tracing-subscriber` to stderr; `-v` levels.
+- Progress (`--progress`): `indicatif` bar on stderr, bases processed.
+- Warnings (not errors): contigs shorter than the window, all-N contigs, unusual
+  characters (counted, reported once at end).
+
+---
+
+## 13. Testing strategy (summary — details in MILESTONES)
+
+1. **Unit tests** per algorithm on tiny hand-computed sequences.
+2. **Property tests** (`proptest`): output invariants; stats consistency;
+   thread-count independence; chunking independence (M6); merge/flank algebra
+   (e.g. flanks never overlap islands; shores ∩ shelves = ∅).
+3. **Golden/snapshot tests** (`insta`) for each writer on fixtures.
+4. **CLI tests** (`assert_cmd`) for end-to-end runs and error messages.
+5. **External validation** (scripts, not CI): UCSC mode vs hg38 `cpgIslandExt`
+   (chr21, chr22, then whole genome); CpGcluster mode vs CpGislandDB hg38
+   predictions; window mode vs EMBOSS `newcpgreport` and `marceelrf/cpg`.
+6. **Simulation**: planted islands in background sequence → sensitivity /
+   specificity per algorithm (essential for HMM).
+7. **Benchmarks**: `criterion` micro-benchmarks for inner loops; `hyperfine`
+   end-to-end vs `cpg_lh`, CpGIScan where available.
+
+---
+
+## 14. Performance targets (initial, revisit after M2)
+
+- UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s wall.
+- Peak RSS ≈ (threads + 2) × largest contig + small overhead (≈ 3 GB at 8 threads
+  for hg38 before chunking).
+- Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling
+  (bounded by chr1 until M6).
+
+---
+
+## 15. Crate shortlist (candidates — verify before adding)
+
+| Purpose | Crate |
+|---|---|
+| CLI | `clap` (derive) |
+| Parallelism | `rayon`, `crossbeam-channel` |
+| FASTA parsing | `needletail` |
+| Indexed FASTA, BGZF | `noodles-fasta`, `noodles-bgzf`, `noodles-core` |
+| 2bit | `twobit` |
+| Big files | `bigtools` (M5+) |
+| Stats (neg. binomial, incomplete beta) | `statrs` |
+| Serialization | `serde`, `serde_json`, `toml` |
+| Small vectors | `smallvec` |
+| Errors | `thiserror`, `anyhow` |
+| Logging/progress | `tracing`, `tracing-subscriber`, `indicatif` |
+| Testing | `proptest`, `insta`, `assert_cmd`, `predicates`, `tempfile`, `criterion` |
+
+Licensing rule: permissive licenses only. **Do not copy or port code from UCSC
+kent (`cpg_lh.c`), EMBOSS (GPL), or other tools.** Implement from the published
+method descriptions in `docs/ALGORITHMS.md`; use other tools only as black-box
+oracles for validation.

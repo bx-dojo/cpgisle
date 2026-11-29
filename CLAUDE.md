@@ -1,0 +1,97 @@
+# CLAUDE.md — cpgisle
+
+Rust CLI + library for **CpG island detection** with pluggable algorithms,
+flexible input/output formats, CpG shore/shelf annotation, island merging and
+clustering, and multithreaded (contig-level, later intra-contig) processing.
+`cpgisle` is a working name.
+
+## Read first
+| File | What it holds |
+|---|---|
+| `docs/HANDOFF.md` | Context from the planning session, decisions, open questions, where to start |
+| `docs/DESIGN.md` | Architecture, data model, traits, pipeline, parallelism, formats, CLI — **the contract** |
+| `docs/ALGORITHMS.md` | Clean-room algorithm specs + `[VERIFY]` log |
+| `docs/MILESTONES.md` | Ordered milestones with checklists and acceptance criteria |
+| `docs/PRIOR_ART.md` | Existing tools, papers, validation oracles |
+
+If code and DESIGN.md disagree, stop and ask — then update whichever is wrong.
+
+## Workflow rules
+- Work **one milestone at a time** (MILESTONES.md order). Tick checkboxes as you go.
+  At the end of each milestone: run the full check suite, update docs, summarize
+  for the user, and **wait for review** before starting the next milestone.
+- Before starting a task, re-read the relevant DESIGN/ALGORITHMS section.
+- Resolve `[VERIFY]` items against primary sources (papers, published track
+  files) and record the outcome in `docs/ALGORITHMS.md` §7. Never guess silently.
+- Small, focused commits (`feat(core): …`, `fix(io): …`, `test: …`, `docs: …`).
+- Ask before: adding a dependency not in DESIGN §15, changing a public type or
+  CLI flag defined in DESIGN, changing output column order, or changing the
+  license.
+
+## Commands
+```bash
+cargo build --workspace
+cargo test --workspace                       # all tests
+cargo test -p cpgisle-core detect::ucsc      # one module
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt --all -- --check
+cargo bench -p cpgisle-core                  # criterion (M2+)
+cargo run --release -- detect tests/data/planted.fa -f tsv
+scripts/fetch_validation_data.sh             # needs network; data → validation/ (gitignored)
+scripts/validate_ucsc.sh                     # M1 acceptance report
+```
+
+## Architecture (short)
+- `crates/cpgisle-core` — pure logic on `&[u8]`: sequence normalization, stats,
+  `Detector` trait + algorithms (`ucsc`, `window`, `cpgcluster`, `hmm`),
+  annotation (flanks, merge, cluster), per-contig pipeline, chunking.
+  **No file I/O, no clap.**
+- `crates/cpgisle-io` — format sniffing, readers (FASTA/gz/…, indexed FASTA,
+  2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph).
+- `crates/cpgisle` — binary: CLI, config validation, threaded runner
+  (reader → bounded channel → rayon workers → ordered collector).
+- Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. Never reverse.
+
+## Invariants (do not break)
+1. Coordinates are **0-based half-open `[start, end)`, `u64`** everywhere
+   internally; convert only in writers (GFF3 = 1-based closed).
+2. CpG at `i` ⇔ `seq[i]=='C' && seq[i+1]=='G'`; inside `[s,e)` iff both bases inside.
+3. Sequences are normalized to `A C G T N` before any detector sees them
+   (IUPAC → N; lowercase → uppercase, or → N with `--mask soft`).
+4. All island statistics come from **one function**: `IslandStats::compute`.
+5. Detector output is sorted, non-overlapping, within bounds (debug-asserted,
+   property-tested).
+6. **Output is byte-identical for any `--threads` and `--chunk-size`.** Feature IDs
+   are assigned only in the collector after ordering.
+7. Output order: input contig order → start → end → kind.
+8. `core` has no I/O; algorithms are testable on byte slices.
+
+## Code conventions
+- Edition 2024, `unsafe_code = "forbid"`, clippy clean with `-D warnings`.
+- Errors: `thiserror` in libraries, `anyhow` (with context) in the binary. No
+  `unwrap()`/`expect()` on user data paths; fine in tests.
+- Hot loops: operate on `&[u8]`, avoid per-base allocation and `dyn` calls inside
+  loops; benchmark before micro-optimizing.
+- Public items get doc comments; algorithm modules start with a doc comment
+  citing the paper and linking the ALGORITHMS.md section.
+- Logging via `tracing` to stderr; stdout is reserved for data output.
+
+## Testing expectations
+- Every algorithm: hand-computed unit tests + property test vs a brute-force
+  reference implementation (in `#[cfg(test)]`).
+- Every writer: `insta` snapshot tests.
+- End-to-end: `assert_cmd` tests, each run with `--threads 1` and `--threads 8`
+  and compared byte-for-byte.
+- Large external data never goes in git; validation scripts download it.
+
+## Licensing / clean-room rule
+Implement algorithms from the published descriptions in `docs/ALGORITHMS.md`.
+**Do not read, copy, or port source code** from UCSC kent (`cpg_lh.c`), EMBOSS
+(GPL), CpGcluster, CpGIScan, `marceelrf/cpg`, or makeCGI. Running those tools as
+black-box oracles for validation is fine. Only permissively licensed
+dependencies (MIT/Apache-2.0/BSD/Zlib).
+
+## Environment notes
+- Network may be unavailable in the implementation environment. If `cargo` cannot
+  fetch crates or scripts cannot download validation data, say so and continue
+  with what works offline (fixtures, unit tests); don't work around the sandbox.
