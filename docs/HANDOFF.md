@@ -39,15 +39,15 @@ Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 - See `docs/PRIOR_ART.md`.
 
 ## 4. Open questions (ask the user when relevant; defaults in parentheses)
-1. **Project name** (working name `cpgisle`; check crates.io/Bioconda availability before M0 publishes anything).
-2. **License** (proposed MIT OR Apache-2.0) — confirm at M0.
+1. ~~**Project name**~~ — **resolved 2026-11-29: `cpgisle`.** `cpgisle`, `cpgisle-core`, `cpgisle-io` were all unregistered on crates.io at that date (Bioconda still to check before M8).
+2. ~~**License**~~ — **resolved 2026-11-29: MIT.**
 3. **UCSC masking convention** for validation — which hg38 table (masked vs unmasked) and what masking produced it (resolve in M1 [VERIFY]).
 4. **BED score column** for islands (proposal: scaled obs/exp; alternative: 0).
 5. **GFF3 types** for shores/shelves/clusters (not SO terms) — proposal in DESIGN §10.4.
 6. **Overlapping flank attribution** (default: merge + list parents; optional midpoint split).
 7. **N bases and length** — count N in length (default, UCSC-like) or offer exclusion.
 8. **HMM default transition lengths** — tune in M7.
-9. **Environment**: does the implementation environment have network access for crates.io and validation downloads?
+9. ~~**Environment**~~ — **resolved 2026-11-29:** the implementation environment has network access; crates.io fetches and validation downloads run there.
 
 ## 5. Where to start
 1. Read `CLAUDE.md`, then `docs/DESIGN.md` and `docs/MILESTONES.md` (M0, M1).

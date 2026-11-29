@@ -37,6 +37,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo bench -p cpgisle-core                  # criterion (M2+)
 cargo run --release -- detect tests/data/planted.fa -f tsv
+scripts/make_fixtures.py                     # regenerate tests/data fixtures (deterministic)
 scripts/fetch_validation_data.sh             # needs network; data → validation/ (gitignored)
 scripts/validate_ucsc.sh                     # M1 acceptance report
 ```
