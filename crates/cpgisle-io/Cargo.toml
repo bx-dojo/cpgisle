@@ -1,0 +1,16 @@
+[package]
+name = "cpgisle-io"
+description = "Sequence readers and feature writers for cpgisle"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories = ["science", "parser-implementations"]
+
+[dependencies]
+cpgisle-core.workspace = true
+
+[lints]
+workspace = true
