@@ -38,8 +38,8 @@ cargo fmt --all -- --check
 cargo bench -p cpgisle-core                  # criterion (M2+)
 cargo run --release -- detect tests/data/planted.fa -f tsv
 scripts/make_fixtures.py                     # regenerate tests/data fixtures (deterministic)
-scripts/fetch_validation_data.sh             # needs network; data → validation/ (gitignored)
-scripts/validate_ucsc.sh                     # M1 acceptance report
+scripts/fetch_validation_data.sh [genome]    # needs network; data → validation/ (gitignored)
+scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, or whole hg38)
 ```
 
 ## Architecture (short)

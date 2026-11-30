@@ -142,6 +142,11 @@ pub struct Feature {
 }
 ```
 
+IDs: `FeatureId { kind, ordinal }` displays as `cgi_000001` etc.; the collector's
+`IdAssigner` turns each contig's sorted features into `FeatureLabels { id,
+parents }` (parent island indices → run-wide island IDs). Writers receive
+`(&[Feature], &[FeatureLabels])` per contig.
+
 **Single source of truth for statistics:** `IslandStats::compute(seq, start, end,
 formula)` recounts directly from the sequence. Every detector, merge step and the
 `annotate` subcommand uses it, so reported statistics are always consistent with
@@ -364,8 +369,12 @@ Tab-separated, no header, columns in this exact order:
 | 10 | perGc | `100 * (c+g) / length`, 1 decimal |
 | 11 | obsExp | GGF obs/exp, 2 decimals |
 
-**[VERIFY]** decimal precision and rounding against a downloaded
-`cpgIslandExt.txt.gz` row before freezing the writer.
+Verified against hg38 (ALGORITHMS §7, `docs/validation/ucsc_m1.md`): floats
+are printed with trailing zeros removed (`73`, `22.2`, `1`), as in the UCSC MySQL
+dumps; `obsExp` is the GGF ratio evaluated in single precision
+(`cpg / ((c·g)/length)`), which reproduces every published value. `gcNum` is the
+true C + G count; UCSC's own `gcNum` is derived from the rounded `perGc` and
+differs on ~5–7% of rows (all other columns are byte-identical).
 
 UCSC binning (standard scheme, coordinates < 512 Mb; use the extended scheme
 offset 4681 above that):
@@ -380,7 +389,9 @@ error
 ```
 #chrom start end id kind side parents members length cpg c g n gc_fraction cpg_fraction obs_exp score p_value algorithm
 ```
-Empty fields are `.`. Floats: 4 decimals, p-values in `%e`-style.
+Empty fields are `.`. Floats: 4 decimals, p-values in scientific notation with
+3 decimals (`3.250e-7`). `members` is filled for clusters only. An optional
+provenance line `## <provenance>` precedes the header (§10.8).
 
 ### 10.4 `gff3`
 `##gff-version 3`, 1-based closed coords, source `cpgisle`.
@@ -407,6 +418,9 @@ have them).
 Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
 containing tool version and the full parameter set. `--no-header` suppresses it.
 For BED, `--track-line` optionally writes a UCSC `track` line.
+The provenance lists every result-affecting parameter and the input file names
+(basenames), but **not** `--threads`, `--chunk-size`, logging options or the
+output path, so output stays byte-identical across them (invariant 6).
 
 ---
 

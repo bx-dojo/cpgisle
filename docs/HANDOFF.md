@@ -41,7 +41,7 @@ Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 ## 4. Open questions (ask the user when relevant; defaults in parentheses)
 1. ~~**Project name**~~ — **resolved 2026-11-29: `cpgisle`.** `cpgisle`, `cpgisle-core`, `cpgisle-io` were all unregistered on crates.io at that date (Bioconda still to check before M8).
 2. ~~**License**~~ — **resolved 2026-11-29: MIT.**
-3. **UCSC masking convention** for validation — which hg38 table (masked vs unmasked) and what masking produced it (resolve in M1 [VERIFY]).
+3. ~~**UCSC masking convention**~~ — **resolved 2026-11-30 (M1):** `cpgIslandExt` is computed on hard-masked sequence (reproduced by `--mask soft` on UCSC's soft-masked FASTA), `cpgIslandExtUnmasked` on unmasked sequence (`--mask none`). Both reproduced exactly; see `docs/validation/ucsc_m1.md`.
 4. **BED score column** for islands (proposal: scaled obs/exp; alternative: 0).
 5. **GFF3 types** for shores/shelves/clusters (not SO terms) — proposal in DESIGN §10.4.
 6. **Overlapping flank attribution** (default: merge + list parents; optional midpoint split).

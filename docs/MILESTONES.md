@@ -29,22 +29,26 @@ Linux; GitHub Actions run pending first push.
 ## M1 — First full path (UCSC mode, FASTA, BED/UCSC output)
 Goal: a usable, single-threaded tool with one validated algorithm.
 
-- [ ] `core::seq`: normalization + `MaskPolicy` (`none`, `soft`)
-- [ ] `core::stats`: `IslandStats::compute`, both obs/exp formulas
-- [ ] `core::region`: `Feature`, `FeatureKind`, sorting
-- [ ] `Detector` trait + `DetectOutput` exactly as in DESIGN §6 (including `track`, `needs_genome_stats`, `chunk_overlap` — future-proofing for HMM/M6)
-- [ ] `ucsc` detector: scoring, Ruzzo–Tompa maximal segments, filters
-- [ ] (opt) `reset` segment variant for comparison
-- [ ] `io::input`: FASTA plain + gzip + stdin via sniffing
-- [ ] `io::output`: `bed` (+ `--bed-extra`), `ucsc` (with bin), `tsv`
-- [ ] CLI `detect` with algorithm/sequence/output options relevant to M1
-- [ ] Unit tests: scoring, RT segments vs brute-force O(n²) on random short sequences (proptest), stats vs brute force, bin function
-- [ ] Snapshot tests for each writer
-- [ ] `scripts/fetch_validation_data.sh` (hg38 chr21/chr22 FASTA + `cpgIslandExt` + `cpgIslandExtUnmasked`), `scripts/validate_ucsc.sh` (reciprocal-overlap report)
-- [ ] Resolve UCSC [VERIFY] items, record in ALGORITHMS §7
+- [x] `core::seq`: normalization + `MaskPolicy` (`none`, `soft`)
+- [x] `core::stats`: `IslandStats::compute`, both obs/exp formulas
+- [x] `core::region`: `Feature`, `FeatureKind`, sorting, deterministic IDs (`IdAssigner`)
+- [x] `Detector` trait + `DetectOutput` exactly as in DESIGN §6 (including `track`, `needs_genome_stats`, `chunk_overlap` — future-proofing for HMM/M6)
+- [x] `ucsc` detector: scoring, Ruzzo–Tompa maximal segments (linear, bounded memory), filters
+- [x] (opt) `reset` segment variant for comparison (`--segment-mode reset`)
+- [x] `io::input`: FASTA plain + gzip/bgzip + stdin via sniffing (2bit/bz2/xz/zstd/FASTQ recognised and rejected with a clear message)
+- [x] `io::output`: `bed` (+ `--bed-extra`, `--track-line`), `ucsc` (with bin), `tsv` (+ provenance)
+- [x] CLI `detect` with algorithm/sequence/output options relevant to M1 (options of later milestones give "not implemented yet (Mx)", exit 2)
+- [x] Unit tests: scoring, RT segments vs brute-force definition on random short sequences (proptest), stats vs brute force, bin function
+- [x] Snapshot tests for each writer (+ end-to-end snapshots)
+- [x] `scripts/fetch_validation_data.sh` (hg38 chr21/chr22 FASTA + `cpgIslandExt` + `cpgIslandExtUnmasked`, optional whole genome), `scripts/validate_ucsc.sh` (reciprocal-overlap report)
+- [x] Resolve UCSC [VERIFY] items, record in ALGORITHMS §7
 
 **Acceptance:** ≥ 95% reciprocal-overlap (≥ 0.9) agreement with UCSC on chr21+chr22
 both directions (target: exact); differences documented.
+*Status (2026-11-30):* **exact** on chr21+chr22 (1183/1183 masked, 1832/1832
+unmasked) and genome-wide (55,149/55,149 unmasked; 30,477/30,477 masked on contigs
+present in `hg38.fa.gz`). All `ucsc` columns identical except `gcNum` (UCSC's is
+derived from rounded `perGc`). Report: `docs/validation/ucsc_m1.md`.
 
 ---
 
