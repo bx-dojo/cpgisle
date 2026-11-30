@@ -7,3 +7,12 @@
 //! `docs/ALGORITHMS.md` for the algorithm specifications.
 //!
 //! Coordinates are 0-based, half-open `[start, end)`, `u64` throughout.
+
+pub mod detect;
+pub mod error;
+pub mod pipeline;
+pub mod region;
+pub mod seq;
+pub mod stats;
+
+pub use error::CoreError;
