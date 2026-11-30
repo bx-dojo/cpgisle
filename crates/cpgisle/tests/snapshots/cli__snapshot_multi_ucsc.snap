@@ -1,0 +1,8 @@
+---
+source: crates/cpgisle/tests/cli.rs
+expression: "detect(&[\"multi.fa\", \"planted.fa\"], &[\"-f\", \"ucsc\"])"
+---
+585	chrA	808	1296	CpG: 70	488	70	352	28.7	72.1	1.1
+585	chrD	306	700	CpG: 50	394	50	281	25.4	71.3	1
+585	chrD	1501	1891	CpG: 59	390	59	279	30.3	71.5	1.18
+585	planted	1200	1794	CpG: 72	594	72	412	24.2	69.4	1.01

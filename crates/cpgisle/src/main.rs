@@ -3,18 +3,33 @@
 //! Exit codes: `0` success, `1` runtime/data error, `2` usage error.
 
 mod cli;
+mod config;
+mod run;
 
+use std::io::{self, IsTerminal};
 use std::process::ExitCode;
 
-use anyhow::bail;
-use clap::Parser;
+use clap::{CommandFactory, Parser};
+use tracing::Level;
 
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, GeneralOpts};
+use crate::config::RunConfig;
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match run(cli) {
+    init_logging(&cli.general);
+    let result = match &cli.command {
+        Command::Detect(args) => {
+            let cfg = match RunConfig::from_detect(args) {
+                Ok(cfg) => cfg,
+                Err(e) => Cli::command().error(e.kind, e.msg).exit(),
+            };
+            run::detect(&cfg)
+        }
+    };
+    match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(err) if is_broken_pipe(&err) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err:#}");
             ExitCode::FAILURE
@@ -22,8 +37,31 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(cli: Cli) -> anyhow::Result<()> {
-    match cli.command {
-        Command::Detect(_args) => bail!("`detect` is not implemented yet (milestone M1)"),
-    }
+/// stderr logging: errors only with `-q`, warnings by default, more with `-v`.
+fn init_logging(g: &GeneralOpts) {
+    let level = if g.quiet {
+        Level::ERROR
+    } else {
+        match g.verbose {
+            0 => Level::WARN,
+            1 => Level::INFO,
+            2 => Level::DEBUG,
+            _ => Level::TRACE,
+        }
+    };
+    tracing_subscriber::fmt()
+        .with_writer(io::stderr)
+        .with_max_level(level)
+        .with_ansi(io::stderr().is_terminal())
+        .with_target(false)
+        .without_time()
+        .init();
+}
+
+/// A closed downstream pipe (e.g. `| head`) is not an error.
+fn is_broken_pipe(err: &anyhow::Error) -> bool {
+    err.chain().any(|e| {
+        e.downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe)
+    })
 }
