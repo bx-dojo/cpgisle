@@ -1,0 +1,10 @@
+---
+source: crates/cpgisle-io/src/output/bed.rs
+expression: "render(OutputFormat::Bed, WriterOptions::default())"
+---
+chr1	0	240	cgi_000001	1000	.
+chr1	0	1290	cluster_000001	0	.
+chr1	240	1000	shore_000001	0	.
+chr1	1000	1290	cgi_000002	1000	.
+chr1	1290	1400	shelf_000001	0	.
+chr2	5	300	cgi_000003	1000	.

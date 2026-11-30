@@ -13,6 +13,7 @@ Planted islands: A/C/G/T sampled with probabilities 0.15/0.35/0.35/0.15
 Usage: scripts/make_fixtures.py [OUTDIR]   (default: tests/data)
 """
 
+import gzip
 import random
 import sys
 from pathlib import Path
@@ -59,7 +60,9 @@ def main() -> None:
     rng = random.Random(1)
     seq = build(rng, 3000, [(1200, 1800)])
     (out / "planted.fa").write_text(record("planted", seq))
+    (out / "planted.fa.gz").write_bytes(gzip.compress(record("planted", seq).encode(), mtime=0))
     notes.append("| `planted.fa` | `planted` 3000 bp; island planted at `[1200, 1800)` |")
+    notes.append("| `planted.fa.gz` | gzip of `planted.fa` |")
 
     # all_n.fa — one contig of N only.
     (out / "all_n.fa").write_text(record("all_n", "N" * 500))
