@@ -244,7 +244,7 @@ fn usage_errors_exit_2() {
         &["ucsc", "--shores"],
         &["ucsc", "-f", "tsv", "--bed-extra"],
         &["ucsc", "--min-gc", "2"],
-        &["ggf"],
+        &["ggf", "--cg-score", "3"],
         &["takai-jones"],
         &["nope"],
     ] {
@@ -455,4 +455,129 @@ fn error_after_partial_output_keeps_earlier_contigs() {
         .assert()
         .code(1)
         .stdout(predicate::str::starts_with("planted\t"));
+}
+
+fn detect_path_with(algorithm: &str, path: &std::path::Path, args: &[&str]) -> String {
+    let out = cpgisle()
+        .args(["detect", algorithm])
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "detect {algorithm} {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// 60 kb of CpG-depleted background (about 1 CpG per 100 bp, like the human
+/// genome) with a 600-bp island at [1200, 1800) and more islands every 10 kb.
+fn genome_like_fasta() -> tempfile::NamedTempFile {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut seq: Vec<u8> = Vec::new();
+    while seq.len() < 60_000 {
+        let pos = seq.len();
+        let island = (1200..1800).contains(&pos) || (pos % 10_000 < 500 && pos > 5_000);
+        let r = next() % 100;
+        let b = if island {
+            b"CGAT"[usize::from(r >= 35) + usize::from(r >= 70) + usize::from(r >= 85)]
+        } else {
+            b"ATCG"[usize::from(r >= 30) + usize::from(r >= 60) + usize::from(r >= 80)]
+        };
+        // CpG depletion outside islands.
+        let b = if !island && b == b'G' && seq.last() == Some(&b'C') && r % 5 != 0 {
+            b'A'
+        } else {
+            b
+        };
+        seq.push(b);
+    }
+    let mut fa = String::from(">genome_like\n");
+    for line in seq.chunks(60) {
+        fa.push_str(std::str::from_utf8(line).unwrap());
+        fa.push('\n');
+    }
+    let mut file = tempfile::Builder::new().suffix(".fa").tempfile().unwrap();
+    std::io::Write::write_all(&mut file, fa.as_bytes()).unwrap();
+    file
+}
+
+#[test]
+fn every_algorithm_finds_the_planted_island() {
+    // planted.fa has no CpGs outside the island, so CpGcluster's median
+    // distance would be the island's own; it gets a genome-like sequence.
+    let genome_like = genome_like_fasta();
+    for algorithm in ["ucsc", "ggf", "cpgcluster"] {
+        let out = cpgisle()
+            .args(["detect", algorithm])
+            .arg(if algorithm == "cpgcluster" {
+                genome_like.path().to_path_buf()
+            } else {
+                fixture("planted.fa")
+            })
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        let bed = String::from_utf8(out.stdout).unwrap();
+        let hits: Vec<(u64, u64)> = bed
+            .lines()
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                (f[1].parse().unwrap(), f[2].parse().unwrap())
+            })
+            .collect();
+        // Planted at [1200, 1800); CpGcluster may split it at a long CpG gap.
+        let covered: u64 = hits
+            .iter()
+            .map(|&(s, e)| e.min(1800).saturating_sub(s.max(1200)))
+            .sum();
+        assert!(covered >= 300, "{algorithm}: {hits:?}");
+    }
+}
+
+#[test]
+fn every_algorithm_is_identical_across_thread_counts() {
+    let fa = many_contigs_fasta();
+    for algorithm in ["ggf", "cpgcluster"] {
+        let run = |t: &str| {
+            let out = cpgisle()
+                .args(["detect", algorithm, "-f", "tsv", "-t", t])
+                .arg(fa.path())
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let one = run("1");
+        assert!(one.lines().count() > 100, "{algorithm}: too few islands");
+        assert_eq!(one, run("8"), "{algorithm}");
+    }
+}
+
+#[test]
+fn cpgcluster_reports_p_values_and_genome_scope_runs() {
+    let fa = genome_like_fasta();
+    let tsv = detect_path_with("cpgcluster", fa.path(), &["-f", "tsv"]);
+    let rows: Vec<Vec<&str>> = tsv
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert_ne!(rows.len(), 0);
+    for r in &rows {
+        let p: f64 = r[17].parse().unwrap();
+        assert!(p < 1e-5, "{r:?}");
+        assert_eq!(r[18], "cpgcluster");
+    }
+    let genome = detect_path_with("cpgcluster", fa.path(), &["--stats-scope", "genome"]);
+    assert_ne!(genome, "");
+    assert!(tsv.contains("stats_scope=contig"));
 }

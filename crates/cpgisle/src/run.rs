@@ -20,10 +20,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, anyhow};
 use cpgisle_core::detect::Detector;
-use cpgisle_core::detect::ucsc::UcscDetector;
 use cpgisle_core::pipeline::{ContigResult, PipelineOptions, process_contig};
 use cpgisle_core::region::IdAssigner;
 use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
+use cpgisle_core::stats::{ContigStats, GenomeStats};
 use cpgisle_io::input::{FastaReader, RawContig};
 use cpgisle_io::output::{FeatureWriter, new_writer};
 use crossbeam_channel::{Receiver, Sender};
@@ -40,7 +40,7 @@ use crate::progress;
 /// # Errors
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
-    let detector = UcscDetector::new(cfg.ucsc)?;
+    let mut detector = cfg.algorithm.detector()?;
     let opts = PipelineOptions {
         formula: cfg.formula,
     };
@@ -51,6 +51,16 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         .build()
         .context("starting worker threads")?;
     debug!("{} worker threads", pool.current_num_threads());
+    if detector.needs_genome_stats() {
+        let stats = genome_stats(cfg, &selection, &pool)?;
+        info!(
+            "genome statistics: {} contigs, {} bp, {} CpGs",
+            stats.per_contig.len(),
+            stats.total_len,
+            stats.cpg
+        );
+        detector.prepare(&stats)?;
+    }
 
     let out: Box<dyn Write> = match &cfg.output {
         None => Box::new(io::stdout().lock()),
@@ -66,7 +76,7 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     let (event_tx, event_rx) = crossbeam_channel::unbounded::<(u64, Event)>();
     let cancel = AtomicBool::new(false);
     let worker = Worker {
-        detector: &detector,
+        detector: detector.as_ref(),
         opts,
         mask: cfg.mask,
     };
@@ -103,6 +113,56 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     writer.finish().context("writing output")?;
     summary.log();
     Ok(())
+}
+
+/// Genome-stats pre-pass (DESIGN §8.3): statistics of every selected contig,
+/// computed on the workers and folded in input order.
+fn genome_stats(
+    cfg: &RunConfig,
+    sel: &Selection,
+    pool: &rayon::ThreadPool,
+) -> anyhow::Result<GenomeStats> {
+    let (tx, rx) = crossbeam_channel::bounded::<(usize, RawContig)>(1);
+    let (read, mut per_contig) = std::thread::scope(|s| {
+        let reader = s.spawn(move || -> anyhow::Result<()> {
+            let mut idx = 0;
+            for input in &cfg.inputs {
+                let reader = FastaReader::open(input, cfg.input_format)
+                    .with_context(|| format!("opening {}", input.display()))?;
+                for rec in reader {
+                    let raw = rec.with_context(|| format!("reading {}", input.display()))?;
+                    if sel.accepts(&raw) {
+                        if tx.send((idx, raw)).is_err() {
+                            return Ok(());
+                        }
+                        idx += 1;
+                    }
+                }
+            }
+            Ok(())
+        });
+        let mask = cfg.mask;
+        let stats: Vec<(usize, ContigStats)> = pool.install(|| {
+            rx.into_iter()
+                .par_bridge()
+                .map(|(idx, raw)| {
+                    let contig = raw.normalize(mask);
+                    (idx, ContigStats::compute(&contig.name, &contig.seq))
+                })
+                .collect()
+        });
+        let read = reader
+            .join()
+            .unwrap_or_else(|_| Err(anyhow!("reader thread panicked")));
+        (read, stats)
+    });
+    read.context("genome statistics pre-pass")?;
+    per_contig.sort_unstable_by_key(|(idx, _)| *idx);
+    let mut stats = GenomeStats::default();
+    for (_, contig) in per_contig {
+        stats.push(contig);
+    }
+    Ok(stats)
 }
 
 /// A contig handed from the reader to the workers.
