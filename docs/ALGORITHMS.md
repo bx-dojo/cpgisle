@@ -79,26 +79,27 @@ convention as DESIGN §4.
 
 ---
 
-## 2. `window` — threshold / sliding window
+## 2. `ggf` and `takai-jones` — threshold / sliding window
 
 Thresholds originate from Gardiner-Garden & Frommer (1987) and were revised by
-Takai & Jones (PNAS 2002). Two procedures share one incremental window engine.
+Takai & Jones (PNAS 2002). The two algorithms (`detect ggf`, `detect takai-jones`)
+share one incremental window engine and differ in procedure and defaults.
 
 ### Incremental window engine
 Window `[i, i+W)`, step 1. Maintain `C`, `G`, `CpG` in O(1) per step: when sliding,
 remove base `s[i]` (and a CpG at `i` if `s[i..i+2]=CG`), add base `s[i+W]` (and a
 CpG at `i+W-1` if `s[i+W-1..i+W+1]=CG`). Unit-test against brute-force recount.
 
-### Mode `union` (EMBOSS-like; default for `--preset ggf`)
+### Procedure `union` (`ggf`; EMBOSS-like)
 1. Mark every window that passes `GC ⋈ min_gc` and `O/E ⋈ min_oe`.
 2. Union overlapping/adjacent passing windows into regions.
 3. Keep regions with `L ⋈ min_length`. Islands are *not* re-evaluated as a whole
    unless `--reevaluate` is set (then trim ends 1 bp at a time until the whole
    region passes, drop if it falls below min length).
 
-(`⋈` is `>` or `≥` per preset.)
+(`⋈` is `>` or `≥` per algorithm, see the table below.)
 
-### Mode `takai-jones`
+### Procedure `takai-jones`
 Procedure as described in Takai & Jones 2002 **[VERIFY every step and constant]**:
 1. Place a 200-bp window at the sequence start.
 2. Slide 1 bp at a time until the window meets the criteria.
@@ -112,13 +113,14 @@ Procedure as described in Takai & Jones 2002 **[VERIFY every step and constant]*
    (keep merge only if it passes).
 8. Keep islands with `L ≥ 500`.
 
-### Presets
-| preset | W | min_length | min_gc | min_oe | comparisons | mode |
+### Defaults
+| algorithm | W | min_length | min_gc | min_oe | comparisons | mode |
 |---|---|---|---|---|---|---|
 | `ggf` | 200 | 200 | 0.50 | 0.60 | `>` gc, `>` o/e, `≥` length **[VERIFY]** | union |
 | `takai-jones` | 200 | 500 | 0.55 | 0.65 | `≥` all | takai-jones |
 
-Any explicit `--min-*`/`--window` flag overrides the preset value.
+Every value is an option (`--min-length`, `--min-gc`, `--min-obs-exp`, `--window`);
+the comparisons are fixed per algorithm, as published.
 
 ### Validation (M3)
 Black-box comparison against EMBOSS `newcpgreport` (with matching parameters) and
@@ -199,9 +201,9 @@ simulation + hg38 (start: 1 000 and 100 000) **[OPEN]**.
 
 `N` handling: an observation involving `N` (either `s_{i−1}` or `s_i`) is treated
 as missing — emission probability 1 in both states. Runs of N longer than
-`--hmm-break-n` (default 1 000) split the sequence into independent segments.
+`--break-n` (default 1 000) split the sequence into independent segments.
 
-Parameters are loadable from TOML (`--hmm-params`); the default set is embedded.
+Parameters are loadable from TOML (`--params`); the default set is embedded.
 
 ### 4.2 Decoding
 - `viterbi` (default): log-space; backpointers stored as 1 bit per state per
@@ -210,7 +212,7 @@ Parameters are loadable from TOML (`--hmm-params`); the default set is embedded.
   (store forward vectors every √n positions, recompute blocks) or rely on M6
   chunking with overlap; produces a `ScoreTrack` (posterior P(island)), written
   as bedGraph with `--track`.
-- Islands = maximal runs of island state (viterbi) or posterior ≥ `--hmm-min-post`
+- Islands = maximal runs of island state (viterbi) or posterior ≥ `--min-post`
   (default 0.5); then optional `--min-length/--min-gc/--min-obs-exp` filters.
   `score` = mean posterior over the island (posterior mode) or log-odds (viterbi).
 
@@ -237,7 +239,7 @@ overlap statistics vs UCSC track on hg38 (expected to differ; report, don't gate
 
 - **Merge** (`--merge-gap G`): union islands with `gap ≤ G`. With
   `--merge-refilter`, merged islands must still pass the active detector's
-  acceptance filters (`ucsc`: GC/OE/length; `window`: preset thresholds;
+  acceptance filters (`ucsc`: GC/OE/length; `ggf`/`takai-jones`: their thresholds;
   `cpgcluster`: p-value recomputed on the merged region; `hmm`: optional filters);
   failing merges revert to the original islands.
 - **Flanks / clusters**: see DESIGN §7.
@@ -268,7 +270,7 @@ coordinates instead.
 | UCSC obs/exp precision | **resolved** 2026-11-30 | UCSC uses single precision, `cpg / ((c·g)/length)`, for both the filter (3 islands at exact ratio 0.6 kept) and the published column. cpgisle deliberately uses the exact ratio instead (decision 2026-11-30). Whole-genome effect: those 3 islands are not reported; `obsExp` differs at the 2nd decimal on 27 of 85,623 rows. All other islands match exactly (`docs/validation/ucsc_m1.md`). |
 | `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`. cpgisle writes the true count and the exact `obsExp` (no emulation of UCSC artefacts). Verified on all 3015 chr21/chr22 rows. |
 | Takai–Jones procedure steps/constants | open | |
-| GGF preset comparison operators | open | |
+| `ggf` comparison operators | open | |
 | CpGcluster distance definition | open | |
 | CpGcluster p-value parameterization | open | |
 | Durbin transition tables | open | |

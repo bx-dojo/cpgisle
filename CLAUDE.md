@@ -36,7 +36,7 @@ cargo test -p cpgisle-core detect::ucsc      # one module
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
 cargo bench -p cpgisle-core                  # criterion (M2+)
-cargo run --release -- detect tests/data/planted.fa -f tsv
+cargo run --release -- detect ucsc tests/data/planted.fa -f tsv
 scripts/make_fixtures.py                     # regenerate tests/data fixtures (deterministic)
 scripts/fetch_validation_data.sh [genome]    # needs network; data → validation/ (gitignored)
 scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, or whole hg38)
@@ -44,7 +44,7 @@ scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, o
 
 ## Architecture (short)
 - `crates/cpgisle-core` — pure logic on `&[u8]`: sequence normalization, stats,
-  `Detector` trait + algorithms (`ucsc`, `window`, `cpgcluster`, `hmm`),
+  `Detector` trait + algorithms (`ucsc`, `ggf`/`takai-jones` window, `cpgcluster`, `hmm`),
   annotation (flanks, merge, cluster), per-contig pipeline, chunking.
   **No file I/O, no clap.**
 - `crates/cpgisle-io` — format sniffing, readers (FASTA/gz/…, indexed FASTA,

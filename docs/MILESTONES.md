@@ -69,7 +69,7 @@ benchmark table committed; performance targets (DESIGN §14) checked and revised
 
 ## M3 — More detectors
 - [ ] Incremental window engine + brute-force cross-check
-- [ ] `window` detector: `union` and `takai-jones` modes, presets `ggf`, `takai-jones`
+- [ ] Window detectors `ggf` (union procedure) and `takai-jones`, sharing the window engine
 - [ ] Genome-stats pre-pass (DESIGN §8.3) with mergeable `GenomeStats` / `DistanceHistogram`
 - [ ] `cpgcluster` detector with p-values (`statrs`), `--stats-scope`
 - [ ] `stats` subcommand (per-contig composition)
@@ -111,7 +111,7 @@ reader); same islands from FASTA, bgzip FASTA and 2bit of the same genome.
 
 ## M6 — Intra-contig chunking
 - [ ] Design note for chunk ownership and edge reconciliation (append to DESIGN §8.4)
-- [ ] `chunk_overlap()` implementations for `ucsc`, `window`, `cpgcluster` (genome scope)
+- [ ] `chunk_overlap()` implementations for `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (genome scope)
 - [ ] `--chunk-size`
 - [ ] Equality tests: chunked vs unchunked, byte-identical, on hg38 and adversarial synthetic sequences (islands straddling every chunk boundary, very long islands > chunk size)
 - [ ] Benchmark update

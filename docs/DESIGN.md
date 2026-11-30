@@ -206,7 +206,8 @@ pub struct GenomeStats {
 Dispatch via `Box<dyn Detector>` (once per contig — negligible); inner loops are
 monomorphic.
 
-Detectors shipped: `ucsc`, `window`, `cpgcluster` (v1); `hmm` (M7). Specs in
+Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7).
+`ggf` and `takai-jones` share one window engine (two procedures). Specs in
 `docs/ALGORITHMS.md`.
 
 Every detector's output must satisfy (enforced by `debug_assert!` and proptests):
@@ -429,7 +430,7 @@ output path, so output stays byte-identical across them (invariant 6).
 ## 11. CLI
 
 ```
-cpgisle detect   [OPTIONS] <INPUT>...    # find islands (+ optional annotation)
+cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional annotation)
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
                                          # (stats need --genome; clipping needs sizes)
@@ -439,21 +440,40 @@ cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/T
 cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
 ```
 
-`detect` options (grouped in `--help`):
+`cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...` — the algorithm is a required
+subcommand (decided 2026-11-30, replacing `-a/--algorithm` and `--preset`). Each
+algorithm has its own options, and **every default is the value of the
+algorithm's original publication**; any parameter can be overridden, so e.g.
+`detect ucsc --min-length 499 --min-gc 0.55 --min-obs-exp 0.65` applies
+Takai–Jones thresholds to UCSC segments. `cpgisle detect <ALGORITHM> --help`
+lists only the options that apply.
+
+| algorithm | method (defaults) | comparisons |
+|---|---|---|
+| `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
+| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `>` GC, `>` O/E **[VERIFY]** |
+| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `≥` all |
+| `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
+| `hmm` | two-state HMM (M7) | — |
+
+Comparisons are fixed per algorithm (as published); only the values are options.
+
+Options (grouped in `--help`):
 
 ```
-Algorithm
-  -a, --algorithm <ucsc|window|cpgcluster|hmm>   [default: ucsc]
-      --preset <ggf|takai-jones>                 window presets
+Thresholds            (ucsc, ggf, takai-jones; defaults per table above)
       --min-length <BP>  --min-gc <FRAC>  --min-obs-exp <RATIO>
-      --obs-exp-formula <ggf|saxonov>            [default: ggf]
-      --window <BP>  --window-mode <union|takai-jones>  --reevaluate   (window)
-      --cg-score <INT> [17]  --non-cg-score <INT> [-1]
-      --min-score <INT> [0]  --segment-mode <rt|reset> [rt]     (ucsc)
-      --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
-      --stats-scope <genome|contig> [genome]                    (cpgcluster)
-      --hmm-params <TOML>  --hmm-decode <viterbi|posterior>
-      --hmm-min-post <P> [0.5]  --hmm-break-n <BP> [1000]       (hmm, M7)
+Algorithm             (only the selected algorithm's options)
+  ucsc:        --cg-score <INT> [17]  --non-cg-score <INT> [-1]
+               --min-score <INT> [0]  --segment-mode <rt|reset> [rt]
+  ggf:         --window <BP> [200]  --reevaluate
+  takai-jones: --window <BP> [200]
+  cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
+               --stats-scope <genome|contig> [genome]
+  hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]
+               --min-post <P> [0.5]  --break-n <BP> [1000]  --track <PATH> (bedGraph)
+Statistics
+      --obs-exp-formula <ggf|saxonov>  [default: ggf]
 Sequence
       --mask <none|soft>             soft: lowercase → N         [default: none]
       --contigs <LIST>  --contigs-file <FILE>  --exclude-regex <RE>
@@ -467,7 +487,6 @@ Annotation
 Output
   -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
   -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line
-      --track <PATH>                 write ScoreTrack as bedGraph (hmm)
 Performance
   -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off] (M6)
 General
@@ -475,8 +494,9 @@ General
 ```
 
 Option validation happens in one place (`cli.rs` → `RunConfig`), producing
-actionable errors (e.g. `--preset` with `--algorithm ucsc` is an error).
-`--config <TOML>` mirroring the CLI is a nice-to-have (later).
+actionable errors. Options of another algorithm are rejected by the parser
+(e.g. `detect ucsc --window 300`). `--config <TOML>` mirroring the CLI is a
+nice-to-have (later).
 
 Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 

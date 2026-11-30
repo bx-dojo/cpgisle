@@ -16,9 +16,9 @@ A Rust program for **CpG island detection** with:
 | Topic | Decision |
 |---|---|
 | Language / layout | Rust, Cargo workspace: `cpgisle-core` (pure logic), `cpgisle-io`, `cpgisle` (bin) |
-| v1 algorithms | `ucsc` (running score, UCSC-compatible), `window` (GGF / Takai–Jones / custom), `cpgcluster` (distance-based) |
+| v1 algorithms | `ucsc` (running score, UCSC-compatible), `ggf` and `takai-jones` (window; all thresholds overridable), `cpgcluster` (distance-based) |
 | HMM | Deferred to M7, but the `Detector` trait already supports per-base score tracks and genome-stat pre-passes so it slots in without refactoring |
-| Validation oracle | UCSC hg38 `cpgIslandExt` for `ucsc` mode; CpGislandDB for `cpgcluster`; EMBOSS / `marceelrf/cpg` for `window` |
+| Validation oracle | UCSC hg38 `cpgIslandExt` for `ucsc` mode; CpGislandDB for `cpgcluster`; EMBOSS / `marceelrf/cpg` for `ggf`/`takai-jones` |
 | Clean room | Implement from papers; never copy other tools' code (UCSC/EMBOSS licensing) |
 | Coordinates | 0-based half-open internally |
 | Merging | Off by default (window methods can wrongly merge distinct islands — Hackenberg 2010) |

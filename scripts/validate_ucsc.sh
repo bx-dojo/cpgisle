@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# M1 acceptance: compare `cpgisle detect -a ucsc` with UCSC hg38 tracks.
+# M1 acceptance: compare `cpgisle detect ucsc` with UCSC hg38 tracks.
 #
 #   --mask soft  (lowercase → N, i.e. hard-masked)  vs  cpgIslandExt
 #   --mask none  (unmasked)                         vs  cpgIslandExtUnmasked
@@ -41,14 +41,14 @@ done
 
 echo "# cpgisle vs UCSC hg38 ($list)"
 echo
-echo "cpgisle $("$BIN" --version | cut -d' ' -f2), options: -a ucsc ${CPGISLE_OPTS:-}"
+echo "cpgisle $("$BIN" --version | cut -d' ' -f2), options: detect ucsc ${CPGISLE_OPTS:-}"
 echo
 for mode in soft none; do
     if [ "$mode" = soft ]; then table=cpgIslandExt; else table=cpgIslandExtUnmasked; fi
     ours="$OUT/ucsc_mask-$mode.txt"
     start=$(date +%s.%N)
     # shellcheck disable=SC2086
-    "$BIN" detect -a ucsc --mask "$mode" -f ucsc ${CPGISLE_OPTS:-} "${inputs[@]}" > "$ours"
+    "$BIN" detect ucsc --mask "$mode" -f ucsc ${CPGISLE_OPTS:-} "${inputs[@]}" > "$ours"
     secs=$(echo "$(date +%s.%N) - $start" | bc)
     echo "## --mask $mode vs $table"
     echo

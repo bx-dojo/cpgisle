@@ -1,7 +1,7 @@
 # M1 validation — `ucsc` mode vs UCSC hg38 CpG island tracks
 
 Date: 2026-11-30 · cpgisle 0.1.0 (M1, single-threaded) · default parameters
-(`-a ucsc`: +17/−1, Ruzzo–Tompa segments, length > 200, GC > 0.5, exact obs/exp > 0.6).
+(`detect ucsc`: +17/−1, Ruzzo–Tompa segments, length > 200, GC > 0.5, exact obs/exp > 0.6).
 
 Reproduce:
 ```bash
