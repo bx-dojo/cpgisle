@@ -24,6 +24,17 @@ If code and DESIGN.md disagree, stop and ask — then update whichever is wrong.
 - Resolve `[VERIFY]` items against primary sources (papers, published track
   files) and record the outcome in `docs/ALGORITHMS.md` §7. Never guess silently.
 - Small, focused commits (`feat(core): …`, `fix(io): …`, `test: …`, `docs: …`).
+- **Gitflow** branching (prefixes configured in `.git/config`):
+  - `main` = released versions only (tagged); `develop` = integration branch.
+  - Work happens on `feature/<topic>` branched from `develop` (one per
+    milestone, e.g. `feature/m2-parallelism`, or per smaller change) and is
+    merged back into `develop` with `git merge --no-ff` after the user's review.
+  - Releases: `release/<x.y.z>` from `develop` → merged into `main` (tagged) and
+    back into `develop`. Urgent fixes: `hotfix/<x.y.z>` from `main`, merged
+    into both.
+  - Never commit directly to `main`; push only when the user asks.
+- CI runs on Linux only (fmt, clippy, tests, MSRV). macOS/Windows/aarch64 are
+  tested when cutting a major release (M8).
 - Ask before: adding a dependency not in DESIGN §15, changing a public type or
   CLI flag defined in DESIGN, changing output column order, or changing the
   license.
