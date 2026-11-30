@@ -255,7 +255,7 @@ mod tests {
 
     #[test]
     fn empty_input_yields_nothing() {
-        assert!(read_bytes(b"").unwrap().is_empty());
+        assert_eq!(read_bytes(b"").unwrap(), []);
     }
 
     #[test]

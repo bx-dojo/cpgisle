@@ -418,7 +418,7 @@ mod tests {
     #[test]
     fn length_filter_is_strict() {
         let seq = b"CG".repeat(100); // 200 bp island
-        assert!(detect(&detector(200), &seq).is_empty());
+        assert_eq!(detect(&detector(200), &seq), []);
         assert_eq!(detect(&detector(199), &seq).len(), 1);
     }
 
@@ -435,9 +435,9 @@ mod tests {
             })
             .unwrap()
         };
-        assert!(detect(&mk(0.5, 0.6), seq).is_empty());
+        assert_eq!(detect(&mk(0.5, 0.6), seq), []);
         assert_eq!(detect(&mk(0.49, 0.6), seq), vec![(0, 8, 29.0)]);
-        assert!(detect(&mk(0.49, 4.0), seq).is_empty());
+        assert_eq!(detect(&mk(0.49, 4.0), seq), []);
         assert_eq!(detect(&mk(0.49, 3.99), seq).len(), 1);
     }
 
@@ -452,13 +452,13 @@ mod tests {
             })
             .unwrap()
         };
-        assert!(detect(&mk(31), b"CGATCG").is_empty());
+        assert_eq!(detect(&mk(31), b"CGATCG"), []);
         assert_eq!(detect(&mk(30), b"CGATCG"), vec![(0, 6, 31.0)]);
     }
 
     #[test]
     fn n_never_scores() {
-        assert!(detect(&detector(0), &[b'N'; 500]).is_empty());
+        assert_eq!(detect(&detector(0), &[b'N'; 500]), []);
     }
 
     #[test]
