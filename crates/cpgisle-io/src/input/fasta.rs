@@ -1,7 +1,8 @@
 //! Sequential FASTA reader (plain, gzip/bgzip, stdin) built on `needletail`.
 //!
-//! Records are normalized with [`cpgisle_core::seq::normalize`] before they
-//! are handed out. The contig name is the header up to the first whitespace.
+//! Records are handed out as read ([`RawContig`]); normalization
+//! ([`RawContig::normalize`]) is left to the caller so that it can run on
+//! worker threads. The contig name is the header up to the first whitespace.
 
 use std::fs::File;
 use std::io::{self, Cursor, Read};
@@ -16,6 +17,25 @@ use super::InputFormat;
 use super::sniff::{SNIFF_LEN, Sniffed, sniff};
 use crate::error::IoError;
 
+/// One FASTA record as read: name and raw sequence (line breaks removed, not
+/// yet normalized).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RawContig {
+    /// Name (header up to the first whitespace).
+    pub name: String,
+    /// Sequence bytes as in the file.
+    pub seq: Vec<u8>,
+}
+
+impl RawContig {
+    /// Normalize the sequence to `A C G T N` (DESIGN §4).
+    pub fn normalize(self, mask: MaskPolicy) -> Contig {
+        let Self { name, mut seq } = self;
+        let report = normalize(&mut seq, mask);
+        Contig { name, seq, report }
+    }
+}
+
 /// One normalized contig.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contig {
@@ -27,11 +47,10 @@ pub struct Contig {
     pub report: NormalizeReport,
 }
 
-/// Streaming FASTA reader yielding normalized [`Contig`]s.
+/// Streaming FASTA reader yielding [`RawContig`]s.
 pub struct FastaReader {
     inner: Option<Box<dyn FastxReader>>,
     input: String,
-    mask: MaskPolicy,
     record: u64,
 }
 
@@ -39,7 +58,6 @@ impl std::fmt::Debug for FastaReader {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("FastaReader")
             .field("input", &self.input)
-            .field("mask", &self.mask)
             .finish_non_exhaustive()
     }
 }
@@ -49,7 +67,7 @@ impl FastaReader {
     ///
     /// # Errors
     /// If the file cannot be opened, or its content is not (compressed) FASTA.
-    pub fn open(path: &Path, format: InputFormat, mask: MaskPolicy) -> Result<Self, IoError> {
+    pub fn open(path: &Path, format: InputFormat) -> Result<Self, IoError> {
         let name = path.display().to_string();
         let reader: Box<dyn Read + Send> = if path.as_os_str() == "-" {
             Box::new(io::stdin())
@@ -59,7 +77,7 @@ impl FastaReader {
                 source,
             })?)
         };
-        Self::from_reader(reader, &name, format, mask)
+        Self::from_reader(reader, &name, format)
     }
 
     /// Wrap any byte stream; `input` names it in error messages.
@@ -70,7 +88,6 @@ impl FastaReader {
         mut reader: Box<dyn Read + Send>,
         input: &str,
         format: InputFormat,
-        mask: MaskPolicy,
     ) -> Result<Self, IoError> {
         let unsupported = |msg: &str| IoError::Unsupported {
             input: input.to_owned(),
@@ -90,7 +107,6 @@ impl FastaReader {
                 return Ok(Self {
                     inner: None,
                     input: input.to_owned(),
-                    mask,
                     record: 0,
                 });
             }
@@ -121,13 +137,11 @@ impl FastaReader {
             Ok(inner) => Ok(Self {
                 inner: Some(inner),
                 input: input.to_owned(),
-                mask,
                 record: 0,
             }),
             Err(e) if e.kind == ParseErrorKind::EmptyFile => Ok(Self {
                 inner: None,
                 input: input.to_owned(),
-                mask,
                 record: 0,
             }),
             Err(e) => Err(IoError::Parse {
@@ -151,7 +165,7 @@ impl FastaReader {
 }
 
 impl Iterator for FastaReader {
-    type Item = Result<Contig, IoError>;
+    type Item = Result<RawContig, IoError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let inner = self.inner.as_mut()?;
@@ -183,9 +197,10 @@ impl Iterator for FastaReader {
             let msg = format!("record {}: empty sequence name", self.record);
             return Some(Err(self.parse_err(msg)));
         }
-        let mut seq = rec.seq().into_owned();
-        let report = normalize(&mut seq, self.mask);
-        Some(Ok(Contig { name, seq, report }))
+        Some(Ok(RawContig {
+            name,
+            seq: rec.seq().into_owned(),
+        }))
     }
 }
 
@@ -201,8 +216,9 @@ mod tests {
     }
 
     fn read_path(name: &str, mask: MaskPolicy) -> Vec<Contig> {
-        FastaReader::open(&fixture(name), InputFormat::Auto, mask)
+        FastaReader::open(&fixture(name), InputFormat::Auto)
             .unwrap()
+            .map(|c| c.map(|c| c.normalize(mask)))
             .collect::<Result<_, _>>()
             .unwrap()
     }
@@ -212,8 +228,8 @@ mod tests {
             Box::new(Cursor::new(bytes.to_vec())),
             "mem",
             InputFormat::Auto,
-            MaskPolicy::Ignore,
         )?
+        .map(|c| c.map(|c| c.normalize(MaskPolicy::Ignore)))
         .collect()
     }
 
