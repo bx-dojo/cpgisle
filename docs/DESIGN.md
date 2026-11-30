@@ -347,8 +347,9 @@ the kind is encoded in `name`.
 ### 10.1 `bed` (default)
 BED6: `chrom start end name score strand`
 - `name` = feature ID (`cgi_000001`, `shore_000003`, …).
-- `score` = 0–1000 integer: islands → `min(1000, round(obs_exp * 1000 / 1.5))`
-  **[OPEN: or 0]**; others 0.
+- `score` = `0` for every feature (BED's "no score"; decided 2026-11-30). A
+  scaled statistic would be an arbitrary display scale; the real values are in
+  `--bed-extra`, `tsv`, `gff3` and `json`.
 - `strand` = `.`
 - `--bed-extra` appends: `kind side parents length cpg gc_fraction obs_exp p_value`.
 
@@ -417,7 +418,8 @@ have them).
 ### 10.8 Provenance
 Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
 containing tool version and the full parameter set. `--no-header` suppresses it.
-For BED, `--track-line` optionally writes a UCSC `track` line.
+For BED, `--track-line` optionally writes a UCSC `track` line (without
+`useScore`, since all scores are 0).
 The provenance lists every result-affecting parameter and the input file names
 (basenames), but **not** `--threads`, `--chunk-size`, logging options or the
 output path, so output stays byte-identical across them (invariant 6).

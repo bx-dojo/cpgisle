@@ -1,8 +1,8 @@
 //! BED6 writer (DESIGN §10.1).
 //!
 //! `chrom start end name score strand`; `name` is the feature ID, `score` is
-//! `min(1000, round(obs_exp * 1000 / 1.5))` for features with statistics and
-//! 0 otherwise, strand is `.`. `--bed-extra` appends
+//! always 0 (BED's "no score"; the statistics are in `--bed-extra` and the
+//! other formats), strand is `.`. `--bed-extra` appends
 //! `kind side parents length cpg gc_fraction obs_exp p_value`.
 
 use std::io::{self, BufWriter, Write};
@@ -28,14 +28,6 @@ impl<W: Write> BedWriter<W> {
     }
 }
 
-/// BED score of a feature: obs/exp scaled so that 1.5 maps to 1000.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // clamped to 0..=1000
-pub fn bed_score(f: &Feature) -> u16 {
-    f.stats.map_or(0, |s| {
-        (s.obs_exp * 1000.0 / 1.5).round().clamp(0.0, 1000.0) as u16
-    })
-}
-
 impl<W: Write> FeatureWriter for BedWriter<W> {
     fn begin(&mut self) -> io::Result<()> {
         if let Some(line) = &self.opts.track_line {
@@ -51,14 +43,7 @@ impl<W: Write> FeatureWriter for BedWriter<W> {
         labels: &[FeatureLabels],
     ) -> io::Result<()> {
         for (f, l) in features.iter().zip(labels) {
-            write!(
-                self.out,
-                "{chrom}\t{}\t{}\t{}\t{}\t.",
-                f.start,
-                f.end,
-                l.id,
-                bed_score(f)
-            )?;
+            write!(self.out, "{chrom}\t{}\t{}\t{}\t0\t.", f.start, f.end, l.id)?;
             if self.opts.bed_extra {
                 let st = f.stats.as_ref();
                 write!(

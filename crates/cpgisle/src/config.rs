@@ -102,8 +102,7 @@ impl RunConfig {
                 bed_extra: o.bed_extra,
                 provenance: None,
                 track_line: o.track_line.then(|| {
-                    "track name=\"cpgisle\" description=\"CpG islands (cpgisle ucsc)\" useScore=1"
-                        .to_owned()
+                    "track name=\"cpgisle\" description=\"CpG islands (cpgisle ucsc)\"".to_owned()
                 }),
             },
             threads: a.performance.threads,
