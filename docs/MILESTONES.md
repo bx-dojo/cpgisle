@@ -64,6 +64,7 @@ patch contigs absent from `hg38.fa.gz`). Columns identical except `gcNum` and 27
 
 **Acceptance:** identical output across thread counts; whole-hg38 run completes;
 benchmark table committed; performance targets (DESIGN §14) checked and revised.
+After user review: first release `v0.1.0` (`release/0.1.0` → `main`).
 
 ---
 
