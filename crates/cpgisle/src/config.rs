@@ -11,7 +11,7 @@ use cpgisle_core::stats::ObsExpFormula;
 use cpgisle_io::input::InputFormat;
 use cpgisle_io::output::{OutputFormat, WriterOptions};
 
-use crate::cli::{self, Algorithm, DetectArgs};
+use crate::cli::{self, CommonArgs, DetectAlgorithm, UcscArgs};
 
 /// A usage error, reported like clap's own errors (exit code 2).
 #[derive(Debug)]
@@ -69,17 +69,37 @@ pub struct RunConfig {
 }
 
 impl RunConfig {
-    /// Validate `detect` arguments.
+    /// Validate the arguments of `cpgisle detect <ALGORITHM>`.
     ///
     /// # Errors
     /// On invalid or not-yet-supported option combinations.
-    pub fn from_detect(a: &DetectArgs) -> Result<Self, UsageError> {
-        check_algorithm(a)?;
-        check_implemented(a)?;
-        let (format, output) = output_target(a)?;
-        let (ucsc, formula) = ucsc_params(a)?;
-        let s = &a.sequence;
-        let o = &a.output;
+    pub fn from_detect(alg: &DetectAlgorithm) -> Result<Self, UsageError> {
+        let c = alg.common();
+        let a = match alg {
+            DetectAlgorithm::Ucsc(a) => a,
+            DetectAlgorithm::Ggf(_)
+            | DetectAlgorithm::TakaiJones(_)
+            | DetectAlgorithm::Cpgcluster(_) => {
+                return Err(UsageError::unsupported(format!(
+                    "`detect {}` is not implemented yet (planned for M3)",
+                    alg.name()
+                )));
+            }
+            DetectAlgorithm::Hmm(_) => {
+                return Err(UsageError::unsupported(
+                    "`detect hmm` is not implemented yet (planned for M7)",
+                ));
+            }
+        };
+        check_implemented(c)?;
+        let (format, output) = output_target(c)?;
+        let formula = match c.statistics.obs_exp_formula {
+            cli::ObsExpFormula::Ggf => ObsExpFormula::Ggf,
+            cli::ObsExpFormula::Saxonov => ObsExpFormula::Saxonov,
+        };
+        let ucsc = ucsc_params(a, formula)?;
+        let s = &c.sequence;
+        let o = &c.output;
         let mask = match s.mask {
             cli::MaskPolicy::None => MaskPolicy::Ignore,
             cli::MaskPolicy::Soft => MaskPolicy::SoftToN,
@@ -91,7 +111,7 @@ impl RunConfig {
         };
 
         let mut cfg = Self {
-            inputs: a.inputs.clone(),
+            inputs: c.inputs.clone(),
             input_format,
             mask,
             ucsc,
@@ -105,7 +125,7 @@ impl RunConfig {
                     "track name=\"cpgisle\" description=\"CpG islands (cpgisle ucsc)\"".to_owned()
                 }),
             },
-            threads: a.performance.threads,
+            threads: c.performance.threads,
         };
         if !o.no_header {
             cfg.writer.provenance = Some(cfg.provenance());
@@ -118,11 +138,14 @@ impl RunConfig {
     /// output is byte-identical across them (invariant 6).
     pub fn provenance(&self) -> String {
         let p = &self.ucsc;
-        let mut s = format!("cpgisle {} detect", env!("CARGO_PKG_VERSION"));
+        let mut s = format!("cpgisle {} detect ucsc", env!("CARGO_PKG_VERSION"));
         let _ = write!(
             s,
-            " algorithm=ucsc cg_score={} non_cg_score={} min_score={} segment_mode={} \
-             min_length={} min_gc={} min_obs_exp={} obs_exp_formula={} mask={} inputs=",
+            " min_length={} min_gc={} min_obs_exp={} cg_score={} non_cg_score={} min_score={} \
+             segment_mode={} obs_exp_formula={} mask={} inputs=",
+            p.min_length,
+            p.min_gc,
+            p.min_obs_exp,
             p.cg_score,
             p.non_cg_score,
             p.min_score,
@@ -130,9 +153,6 @@ impl RunConfig {
                 SegmentMode::RuzzoTompa => "rt",
                 SegmentMode::Reset => "reset",
             },
-            p.min_length,
-            p.min_gc,
-            p.min_obs_exp,
             match self.formula {
                 ObsExpFormula::Ggf => "ggf",
                 ObsExpFormula::Saxonov => "saxonov",
@@ -157,55 +177,12 @@ impl RunConfig {
     }
 }
 
-/// Only `ucsc` exists in M1; options of other algorithms are errors.
-fn check_algorithm(a: &DetectArgs) -> Result<(), UsageError> {
-    let alg = &a.algorithm;
-    match alg.algorithm {
-        Algorithm::Ucsc => {}
-        Algorithm::Window | Algorithm::Cpgcluster => {
-            return Err(UsageError::unsupported(format!(
-                "--algorithm {} is not implemented yet (planned for M3)",
-                algorithm_name(alg.algorithm)
-            )));
-        }
-        Algorithm::Hmm => {
-            return Err(UsageError::unsupported(
-                "--algorithm hmm is not implemented yet (planned for M7)",
-            ));
-        }
-    }
-
-    // Options of other algorithms are errors with --algorithm ucsc.
-    let foreign: [(&str, bool); 10] = [
-        ("--preset", alg.preset.is_some()),
-        ("--window", alg.window.is_some()),
-        ("--window-mode", alg.window_mode.is_some()),
-        ("--reevaluate", alg.reevaluate),
-        ("--distance-percentile", alg.distance_percentile.is_some()),
-        ("--max-p-value", alg.max_p_value.is_some()),
-        ("--stats-scope", alg.stats_scope.is_some()),
-        ("--hmm-params", alg.hmm_params.is_some()),
-        ("--hmm-decode", alg.hmm_decode.is_some()),
-        (
-            "--hmm-min-post/--hmm-break-n",
-            alg.hmm_min_post.is_some() || alg.hmm_break_n.is_some(),
-        ),
-    ];
-    if let Some((flag, _)) = foreign.iter().find(|(_, set)| *set) {
-        return Err(UsageError::conflict(format!(
-            "{flag} does not apply to --algorithm ucsc"
-        )));
-    }
-    Ok(())
-}
-
 /// Options planned for later milestones are reported, not silently ignored.
-fn check_implemented(a: &DetectArgs) -> Result<(), UsageError> {
-    // Options of later milestones.
-    let s = &a.sequence;
-    let an = &a.annotation;
-    let o = &a.output;
-    let later: [(&str, bool, &str); 10] = [
+fn check_implemented(c: &CommonArgs) -> Result<(), UsageError> {
+    let s = &c.sequence;
+    let an = &c.annotation;
+    let o = &c.output;
+    let later: [(&str, bool, &str); 9] = [
         ("--contigs", s.contigs.is_some(), "M2"),
         ("--contigs-file", s.contigs_file.is_some(), "M2"),
         ("--exclude-regex", s.exclude_regex.is_some(), "M2"),
@@ -218,7 +195,6 @@ fn check_implemented(a: &DetectArgs) -> Result<(), UsageError> {
         ("--merge-gap", an.merge_gap.is_some(), "M4"),
         ("--cluster-gap", an.cluster_gap.is_some(), "M4"),
         ("--prefix", o.prefix.is_some(), "M4"),
-        ("--track", o.track.is_some(), "M7"),
         (
             "--input-format 2bit",
             s.input_format == cli::InputFormat::TwoBit,
@@ -234,8 +210,8 @@ fn check_implemented(a: &DetectArgs) -> Result<(), UsageError> {
 }
 
 /// Output format and destination (`None` = stdout).
-fn output_target(a: &DetectArgs) -> Result<(OutputFormat, Option<PathBuf>), UsageError> {
-    let o = &a.output;
+fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), UsageError> {
+    let o = &c.output;
     let format = match o.format {
         cli::OutputFormat::Bed => OutputFormat::Bed,
         cli::OutputFormat::Ucsc => OutputFormat::Ucsc,
@@ -261,7 +237,7 @@ fn output_target(a: &DetectArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
             "bgzip output (.gz) is not implemented yet (planned for M5)",
         ));
     }
-    if a.inputs.iter().filter(|p| p.as_os_str() == "-").count() > 1 {
+    if c.inputs.iter().filter(|p| p.as_os_str() == "-").count() > 1 {
         return Err(UsageError::invalid(
             "standard input (-) can be read only once",
         ));
@@ -269,41 +245,27 @@ fn output_target(a: &DetectArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
     Ok((format, output))
 }
 
-/// `ucsc` detector parameters (defaults filled in, ranges checked) and the
-/// reporting formula.
-fn ucsc_params(a: &DetectArgs) -> Result<(UcscParams, ObsExpFormula), UsageError> {
-    let alg = &a.algorithm;
-    let defaults = UcscParams::default();
-    let formula = match alg.obs_exp_formula {
-        cli::ObsExpFormula::Ggf => ObsExpFormula::Ggf,
-        cli::ObsExpFormula::Saxonov => ObsExpFormula::Saxonov,
-    };
+/// `ucsc` detector parameters, with ranges checked.
+fn ucsc_params(a: &UcscArgs, formula: ObsExpFormula) -> Result<UcscParams, UsageError> {
+    let t = a.thresholds.values();
+    let u = &a.ucsc;
     let ucsc = UcscParams {
-        cg_score: alg.cg_score.unwrap_or(defaults.cg_score),
-        non_cg_score: alg.non_cg_score.unwrap_or(defaults.non_cg_score),
-        min_score: alg.min_score.unwrap_or(defaults.min_score),
-        segment_mode: match alg.segment_mode {
-            None | Some(cli::SegmentMode::Rt) => SegmentMode::RuzzoTompa,
-            Some(cli::SegmentMode::Reset) => SegmentMode::Reset,
+        cg_score: u.cg_score,
+        non_cg_score: u.non_cg_score,
+        min_score: u.min_score,
+        segment_mode: match u.segment_mode {
+            cli::SegmentMode::Rt => SegmentMode::RuzzoTompa,
+            cli::SegmentMode::Reset => SegmentMode::Reset,
         },
-        min_length: alg.min_length.unwrap_or(defaults.min_length),
-        min_gc: alg.min_gc.unwrap_or(defaults.min_gc),
-        min_obs_exp: alg.min_obs_exp.unwrap_or(defaults.min_obs_exp),
+        min_length: t.min_length,
+        min_gc: t.min_gc,
+        min_obs_exp: t.min_obs_exp,
         formula,
     };
     // Parameter ranges are checked by the detector; surface them as usage errors.
     cpgisle_core::detect::ucsc::UcscDetector::new(ucsc)
         .map_err(|e| UsageError::invalid(e.to_string()))?;
-    Ok((ucsc, formula))
-}
-
-fn algorithm_name(a: Algorithm) -> &'static str {
-    match a {
-        Algorithm::Ucsc => "ucsc",
-        Algorithm::Window => "window",
-        Algorithm::Cpgcluster => "cpgcluster",
-        Algorithm::Hmm => "hmm",
-    }
+    Ok(ucsc)
 }
 
 #[cfg(test)]
@@ -312,12 +274,16 @@ mod tests {
     use crate::cli::{Cli, Command};
     use clap::Parser;
 
-    fn cfg(args: &[&str]) -> Result<RunConfig, UsageError> {
-        let mut v = vec!["cpgisle", "detect"];
+    fn cfg_for(algorithm: &str, args: &[&str]) -> Result<RunConfig, UsageError> {
+        let mut v = vec!["cpgisle", "detect", algorithm];
         v.extend_from_slice(args);
         v.push("in.fa");
-        let Command::Detect(d) = Cli::try_parse_from(v).unwrap().command;
-        RunConfig::from_detect(&d)
+        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command;
+        RunConfig::from_detect(&algorithm)
+    }
+
+    fn cfg(args: &[&str]) -> Result<RunConfig, UsageError> {
+        cfg_for("ucsc", args)
     }
 
     #[test]
@@ -325,8 +291,26 @@ mod tests {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.ucsc, UcscParams::default());
         assert_eq!(c.format, OutputFormat::Bed);
+        assert_eq!(c.mask, MaskPolicy::Ignore);
         assert!(c.output.is_none());
         assert!(c.writer.provenance.is_some());
+    }
+
+    #[test]
+    fn thresholds_override_defaults() {
+        let c = cfg(&[
+            "--min-length",
+            "499",
+            "--min-gc",
+            "0.55",
+            "--min-obs-exp",
+            "0.65",
+        ])
+        .unwrap();
+        assert_eq!(
+            (c.ucsc.min_length, c.ucsc.min_gc, c.ucsc.min_obs_exp),
+            (499, 0.55, 0.65)
+        );
     }
 
     #[test]
@@ -334,16 +318,8 @@ mod tests {
         let a = cfg(&["-t", "1", "--chunk-size", "5"]).unwrap();
         let b = cfg(&["-t", "8"]).unwrap();
         assert_eq!(a.provenance(), b.provenance());
-        assert!(a.provenance().contains("min_length=200"));
+        assert!(a.provenance().contains("detect ucsc min_length=200"));
         assert!(a.provenance().ends_with("inputs=in.fa"));
-    }
-
-    #[test]
-    fn foreign_options_conflict() {
-        let e = cfg(&["--preset", "ggf"]).unwrap_err();
-        assert_eq!(e.kind, ErrorKind::ArgumentConflict);
-        assert!(e.msg.contains("--preset"));
-        assert!(cfg(&["--max-p-value", "0.01"]).is_err());
     }
 
     #[test]
@@ -353,11 +329,18 @@ mod tests {
             &["--contigs", "chr1"],
             &["-f", "gff3"],
             &["-o", "x.bed.gz"],
-            &["--algorithm", "window"],
             &["--input-format", "2bit"],
         ] {
             let e = cfg(args).unwrap_err();
             assert!(e.msg.contains("not implemented yet"), "{args:?}: {}", e.msg);
+        }
+        for algorithm in ["ggf", "takai-jones", "cpgcluster", "hmm"] {
+            let e = cfg_for(algorithm, &[]).unwrap_err();
+            assert!(
+                e.msg.contains("not implemented yet"),
+                "{algorithm}: {}",
+                e.msg
+            );
         }
     }
 

@@ -25,10 +25,10 @@ const FIXTURES: [&str; 6] = [
     "multi.fa",
 ];
 
-/// Run `detect` with `args` on `inputs`, expect success, return stdout.
+/// Run `detect ucsc` with `args` on `inputs`, expect success, return stdout.
 fn detect(inputs: &[&str], args: &[&str]) -> String {
     let out = cpgisle()
-        .arg("detect")
+        .args(["detect", "ucsc"])
         .args(inputs.iter().map(|f| fixture(f)))
         .args(args)
         .output()
@@ -55,20 +55,50 @@ fn version_prints_crate_version() {
 }
 
 #[test]
-fn detect_help_lists_option_groups() {
-    let assert = cpgisle().args(["detect", "--help"]).assert().success();
+fn detect_help_lists_algorithms() {
     let mut out = predicate::str::contains("Usage: cpgisle detect").boxed();
-    for heading in [
+    for algorithm in ["ucsc", "ggf", "takai-jones", "cpgcluster", "hmm"] {
+        out = out.and(predicate::str::contains(algorithm)).boxed();
+    }
+    cpgisle()
+        .args(["detect", "--help"])
+        .assert()
+        .success()
+        .stdout(out);
+}
+
+#[test]
+fn algorithm_help_lists_option_groups_and_defaults() {
+    let assert = cpgisle()
+        .args(["detect", "ucsc", "--help"])
+        .assert()
+        .success();
+    let mut out = predicate::str::contains("Usage: cpgisle detect ucsc").boxed();
+    for text in [
+        "Thresholds:",
         "Algorithm:",
+        "Statistics:",
         "Sequence:",
         "Annotation:",
         "Output:",
         "Performance:",
         "General:",
+        "[default: 17]",
+        "[default: 0.6]",
     ] {
-        out = out.and(predicate::str::contains(heading)).boxed();
+        out = out.and(predicate::str::contains(text)).boxed();
     }
+    // Options of other algorithms are not listed.
+    out = out.and(predicate::str::contains("--window").not()).boxed();
     assert.stdout(out);
+    cpgisle()
+        .args(["detect", "takai-jones", "--help"])
+        .assert()
+        .success()
+        .stdout(
+            predicate::str::contains("[default: 500]")
+                .and(predicate::str::contains("[default: 0.55]")),
+        );
 }
 
 #[test]
@@ -123,7 +153,7 @@ fn gzip_input_equals_plain() {
 #[test]
 fn stdin_input_equals_file() {
     let from_stdin = cpgisle()
-        .args(["detect", "-", "-f", "ucsc"])
+        .args(["detect", "ucsc", "-", "-f", "ucsc"])
         .pipe_stdin(fixture("multi.fa"))
         .unwrap()
         .assert()
@@ -156,7 +186,7 @@ fn ids_continue_across_inputs() {
 #[test]
 fn all_n_contig_warns_and_outputs_nothing() {
     cpgisle()
-        .arg("detect")
+        .args(["detect", "ucsc"])
         .arg(fixture("all_n.fa"))
         .assert()
         .success()
@@ -167,7 +197,7 @@ fn all_n_contig_warns_and_outputs_nothing() {
 #[test]
 fn quiet_suppresses_warnings() {
     cpgisle()
-        .args(["detect", "-q"])
+        .args(["detect", "ucsc", "-q"])
         .arg(fixture("all_n.fa"))
         .assert()
         .success()
@@ -180,7 +210,7 @@ fn output_file() {
     fs::create_dir_all(&dir).unwrap();
     let path = dir.join("out.bed");
     cpgisle()
-        .arg("detect")
+        .args(["detect", "ucsc"])
         .arg(fixture("planted.fa"))
         .arg("-o")
         .arg(&path)
@@ -208,13 +238,14 @@ fn custom_thresholds_change_results() {
 #[test]
 fn usage_errors_exit_2() {
     for args in [
-        &["-a", "nope"][..],
-        &["-a", "window"],
-        &["--preset", "ggf"],
-        &["-f", "gff3"],
-        &["--shores"],
-        &["-f", "tsv", "--bed-extra"],
-        &["--min-gc", "2"],
+        &["ucsc", "--window", "300"][..],
+        &["ucsc", "-f", "gff3"],
+        &["ucsc", "--shores"],
+        &["ucsc", "-f", "tsv", "--bed-extra"],
+        &["ucsc", "--min-gc", "2"],
+        &["ggf"],
+        &["takai-jones"],
+        &["nope"],
     ] {
         cpgisle()
             .arg("detect")
@@ -224,12 +255,18 @@ fn usage_errors_exit_2() {
             .code(2);
     }
     cpgisle().arg("detect").assert().code(2);
+    cpgisle().args(["detect", "ucsc"]).assert().code(2);
+    cpgisle()
+        .arg("detect")
+        .arg(fixture("planted.fa"))
+        .assert()
+        .code(2);
 }
 
 #[test]
 fn missing_file_exits_1() {
     cpgisle()
-        .args(["detect", "/nonexistent/x.fa"])
+        .args(["detect", "ucsc", "/nonexistent/x.fa"])
         .assert()
         .code(1)
         .stderr(predicate::str::contains("cannot open"));
@@ -238,7 +275,7 @@ fn missing_file_exits_1() {
 #[test]
 fn duplicate_contig_names_exit_1() {
     cpgisle()
-        .arg("detect")
+        .args(["detect", "ucsc"])
         .arg(fixture("planted.fa"))
         .arg(fixture("planted.fa.gz"))
         .assert()
@@ -249,7 +286,7 @@ fn duplicate_contig_names_exit_1() {
 #[test]
 fn non_fasta_input_exits_1() {
     cpgisle()
-        .arg("detect")
+        .args(["detect", "ucsc"])
         .arg(fixture("README.md"))
         .assert()
         .code(1)

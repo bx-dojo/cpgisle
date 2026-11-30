@@ -19,8 +19,8 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     init_logging(&cli.general);
     let result = match &cli.command {
-        Command::Detect(args) => {
-            let cfg = match RunConfig::from_detect(args) {
+        Command::Detect { algorithm } => {
+            let cfg = match RunConfig::from_detect(algorithm) {
                 Ok(cfg) => cfg,
                 Err(e) => Cli::command().error(e.kind, e.msg).exit(),
             };

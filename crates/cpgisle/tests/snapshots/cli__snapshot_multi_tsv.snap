@@ -2,7 +2,7 @@
 source: crates/cpgisle/tests/cli.rs
 expression: "without_version(&detect(&[\"multi.fa\"], &[\"-f\", \"tsv\"]))"
 ---
-## cpgisle [VERSION] detect algorithm=ucsc cg_score=17 non_cg_score=-1 min_score=0 segment_mode=rt min_length=200 min_gc=0.5 min_obs_exp=0.6 obs_exp_formula=ggf mask=none inputs=multi.fa
+## cpgisle [VERSION] detect ucsc min_length=200 min_gc=0.5 min_obs_exp=0.6 cg_score=17 non_cg_score=-1 min_score=0 segment_mode=rt obs_exp_formula=ggf mask=none inputs=multi.fa
 #chrom	start	end	id	kind	side	parents	members	length	cpg	c	g	n	gc_fraction	cpg_fraction	obs_exp	score	p_value	algorithm
 chrA	808	1296	cgi_000001	island	.	.	.	488	70	173	179	0	0.7213	0.2869	1.1031	773.0000	.	ucsc
 chrD	306	700	cgi_000002	island	.	.	.	394	50	152	129	0	0.7132	0.2538	1.0047	507.0000	.	ucsc
