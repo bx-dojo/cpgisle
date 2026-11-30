@@ -391,7 +391,8 @@ error
 ```
 #chrom start end id kind side parents members length cpg c g n gc_fraction cpg_fraction obs_exp score p_value algorithm
 ```
-Empty fields are `.`. Floats: 4 decimals, p-values in scientific notation with
+Empty fields are `.`. Floats: 4 decimals (a whole-number `score`, e.g. the
+`ucsc` segment score, is printed without decimals), p-values in scientific notation with
 3 decimals (`3.250e-7`). `members` is filled for clusters only. An optional
 provenance line `## <provenance>` precedes the header (§10.8).
 

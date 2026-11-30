@@ -19,6 +19,19 @@ impl Display for F4 {
     }
 }
 
+/// Score: a whole number without decimals (`773`), otherwise 4 decimals; or `.`.
+pub struct Score(pub Option<f64>);
+
+impl Display for Score {
+    #[allow(clippy::float_cmp)] // exact test for an integral value
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(x) if x.is_finite() && x == x.trunc() => write!(f, "{x:.0}"),
+            other => F4(other).fmt(f),
+        }
+    }
+}
+
 /// p-value in scientific notation with 3 decimals (`3.250e-7`), or `.`.
 pub struct PValue(pub Option<f64>);
 
@@ -98,5 +111,9 @@ mod tests {
         assert_eq!(F4(None).to_string(), ".");
         assert_eq!(PValue(Some(3.25e-7)).to_string(), "3.250e-7");
         assert_eq!(Opt(Some(3)).to_string(), "3");
+        assert_eq!(Score(Some(773.0)).to_string(), "773");
+        assert_eq!(Score(Some(-2.0)).to_string(), "-2");
+        assert_eq!(Score(Some(0.25)).to_string(), "0.2500");
+        assert_eq!(Score(None).to_string(), ".");
     }
 }

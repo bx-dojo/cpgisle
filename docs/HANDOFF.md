@@ -26,6 +26,9 @@ A Rust program for **CpG island detection** with:
 | Shores/shelves | Defaults 2 kb / 2 kb; precedence island > shore > shelf > open sea; overlapping flanks merged with parent attribution |
 | Parallelism | M2: one contig per task, bounded memory, ordered collector, deterministic output. M6: intra-contig chunking with byte-identical results |
 | Formats | Sniff by content; plug-in readers/writers; bgzip output by `.gz` extension |
+| Accuracy over compatibility (M1 review, 2026-11-30) | Implement the published method with the most accurate arithmetic; never emulate other tools' artefacts or bugs (e.g. UCSC single-precision obs/exp, derived `gcNum`); document differences in validation reports |
+| CLI (M1 review) | `cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...`; defaults from each algorithm's original publication, all thresholds overridable, comparisons fixed per algorithm (DESIGN §11) |
+| Outputs (M1 review) | BED score always 0; TSV keeps the fixed 19-column layout (0-based); whole-number scores printed without decimals; IDs `cgi_000001` numbered globally in output order; default `--mask none`; duplicate contig names are an error |
 
 Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 

@@ -3,13 +3,14 @@
 //! Optional provenance line `## <provenance>`, then the column header
 //! `#chrom start end id kind side parents members length cpg c g n gc_fraction
 //! cpg_fraction obs_exp score p_value algorithm`. Empty fields are `.`, floats
-//! have 4 decimals, p-values are in scientific notation.
+//! have 4 decimals (a whole-number `score` has none), p-values are in
+//! scientific notation.
 
 use std::io::{self, BufWriter, Write};
 
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels, Side};
 
-use super::fmt::{F4, Opt, PValue, Parents};
+use super::fmt::{F4, Opt, PValue, Parents, Score};
 use super::{FeatureWriter, WriterOptions};
 
 /// TSV column names, in order.
@@ -85,7 +86,7 @@ impl<W: Write> FeatureWriter for TsvWriter<W> {
                 F4(st.map(|s| s.gc_fraction)),
                 F4(st.map(|s| s.cpg_fraction)),
                 F4(st.map(|s| s.obs_exp)),
-                F4(f.score),
+                Score(f.score),
                 PValue(f.p_value),
                 f.algorithm,
             )?;

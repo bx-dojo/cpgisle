@@ -4,9 +4,9 @@ expression: "render(OutputFormat::Tsv, WriterOptions\n{\n    provenance: Some(\"
 ---
 ## cpgisle TEST detect algorithm=ucsc
 #chrom	start	end	id	kind	side	parents	members	length	cpg	c	g	n	gc_fraction	cpg_fraction	obs_exp	score	p_value	algorithm
-chr1	0	240	cgi_000001	island	.	.	.	240	120	120	120	0	1.0000	1.0000	2.0000	2041.0000	.	ucsc
+chr1	0	240	cgi_000001	island	.	.	.	240	120	120	120	0	1.0000	1.0000	2.0000	2041	.	ucsc
 chr1	0	1290	cluster_000001	cluster	.	cgi_000001,cgi_000002	2	1290	.	.	.	.	.	.	.	.	.	ucsc
 chr1	240	1000	shore_000001	shore	.	cgi_000001,cgi_000002	.	760	.	.	.	.	.	.	.	.	.	ucsc
-chr1	1000	1290	cgi_000002	island	.	.	.	290	115	115	115	0	0.7931	0.7931	2.5217	1500.0000	3.250e-7	ucsc
+chr1	1000	1290	cgi_000002	island	.	.	.	290	115	115	115	0	0.7931	0.7931	2.5217	1500	3.250e-7	ucsc
 chr1	1290	1400	shelf_000001	shelf	south	cgi_000002	.	110	.	.	.	.	.	.	.	.	.	ucsc
-chr2	5	300	cgi_000003	island	.	.	.	295	117	117	118	0	0.7966	0.7932	2.5000	17.0000	.	ucsc
+chr2	5	300	cgi_000003	island	.	.	.	295	117	117	118	0	0.7966	0.7932	2.5000	17	.	ucsc
