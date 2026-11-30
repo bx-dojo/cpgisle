@@ -82,6 +82,144 @@ impl Composition {
     }
 }
 
+/// Distribution of distances between neighbouring CpGs (CpGcluster,
+/// ALGORITHMS §3): `d = x_{i+1} − x_i − 1` with `x` the positions of the C's.
+/// Integer counts, so merging is exact and order-independent.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct DistanceHistogram {
+    /// Counts of distances below `SMALL`, indexed by distance.
+    small: Vec<u64>,
+    /// Counts of larger distances.
+    large: std::collections::BTreeMap<u64, u64>,
+    total: u64,
+}
+
+impl DistanceHistogram {
+    const SMALL: u64 = 4096;
+
+    /// Record one distance.
+    pub fn add(&mut self, d: u64) {
+        if d < Self::SMALL {
+            let i = crate::region::to_usize(d);
+            if self.small.len() <= i {
+                self.small.resize(i + 1, 0);
+            }
+            self.small[i] += 1;
+        } else {
+            *self.large.entry(d).or_default() += 1;
+        }
+        self.total += 1;
+    }
+
+    /// Number of recorded distances.
+    pub fn total(&self) -> u64 {
+        self.total
+    }
+
+    /// Add `other`'s counts.
+    pub fn merge(&mut self, other: &Self) {
+        if self.small.len() < other.small.len() {
+            self.small.resize(other.small.len(), 0);
+        }
+        for (a, b) in self.small.iter_mut().zip(&other.small) {
+            *a += b;
+        }
+        for (&d, &n) in &other.large {
+            *self.large.entry(d).or_default() += n;
+        }
+        self.total += other.total;
+    }
+
+    /// The `k`-th smallest distance (0-based).
+    fn nth(&self, k: u64) -> u64 {
+        let mut seen = 0;
+        for (d, &n) in self.small.iter().enumerate() {
+            seen += n;
+            if seen > k {
+                return d as u64;
+            }
+        }
+        for (&d, &n) in &self.large {
+            seen += n;
+            if seen > k {
+                return d;
+            }
+        }
+        unreachable!("k < total")
+    }
+
+    /// `p`-th percentile (0–100) with linear interpolation between order
+    /// statistics (the median of an even-sized list is the mean of the two
+    /// middle values); `None` if empty.
+    #[allow(
+        clippy::cast_precision_loss,
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss
+    )] // counts are far below 2^52; h is in [0, total-1]
+    pub fn percentile(&self, p: f64) -> Option<f64> {
+        if self.total == 0 {
+            return None;
+        }
+        let h = (self.total - 1) as f64 * p.clamp(0.0, 100.0) / 100.0;
+        let lo = h.floor() as u64;
+        let a = self.nth(lo) as f64;
+        if lo + 1 >= self.total {
+            return Some(a);
+        }
+        let b = self.nth(lo + 1) as f64;
+        Some(a + (h - h.floor()) * (b - a))
+    }
+}
+
+/// Background CpG statistics for CpGcluster (ALGORITHMS §3): distance
+/// histogram, CpG count `N_s` and independent dinucleotides `n_is`.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CpgBackground {
+    /// Distances between neighbouring CpGs.
+    pub distances: DistanceHistogram,
+    /// CpG dinucleotides.
+    pub cpg: u64,
+    /// Dinucleotides without `N`, minus the forced non-CpG that follows each
+    /// CpG.
+    pub independent: u64,
+}
+
+impl CpgBackground {
+    /// Scan a normalized sequence.
+    pub fn scan(seq: &[u8]) -> Self {
+        let mut bg = Self::default();
+        let mut valid = 0u64;
+        let mut forced = 0u64;
+        let mut last_c: Option<usize> = None;
+        for (i, w) in seq.windows(2).enumerate() {
+            valid += u64::from(w[0] != b'N' && w[1] != b'N');
+            if w == b"CG" {
+                bg.cpg += 1;
+                forced += u64::from(seq.get(i + 2).is_some_and(|&b| b != b'N'));
+                if let Some(prev) = last_c {
+                    bg.distances.add((i - prev - 1) as u64);
+                }
+                last_c = Some(i);
+            }
+        }
+        bg.independent = valid - forced;
+        bg
+    }
+
+    /// Add `other`'s counts.
+    pub fn merge(&mut self, other: &Self) {
+        self.distances.merge(&other.distances);
+        self.cpg += other.cpg;
+        self.independent += other.independent;
+    }
+
+    /// CpG success probability `p = N_s / n_is`; `None` without CpGs.
+    #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
+    pub fn cpg_probability(&self) -> Option<f64> {
+        (self.cpg > 0 && self.independent > 0).then(|| self.cpg as f64 / self.independent as f64)
+    }
+}
+
 /// Composition of one contig, as gathered by the genome-stats pre-pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContigStats {
@@ -89,12 +227,25 @@ pub struct ContigStats {
     pub name: String,
     /// Base and CpG counts over the whole contig.
     pub composition: Composition,
+    /// CpGcluster background over the whole contig.
+    pub background: CpgBackground,
+}
+
+impl ContigStats {
+    /// Count everything over a normalized sequence.
+    pub fn compute(name: &str, seq: &[u8]) -> Self {
+        Self {
+            name: name.to_owned(),
+            composition: Composition::count(seq),
+            background: CpgBackground::scan(seq),
+        }
+    }
 }
 
 /// Genome-wide statistics for detectors that need them (`needs_genome_stats`).
 ///
 /// Mergeable: per-contig stats are computed in parallel and folded in input
-/// order. The CpG distance histogram used by `cpgcluster` is added in M3.
+/// order (all sums are integers, so the result does not depend on the order).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GenomeStats {
     /// Total length of all contigs.
@@ -107,6 +258,8 @@ pub struct GenomeStats {
     pub g: u64,
     /// Total number of CpG dinucleotides.
     pub cpg: u64,
+    /// CpGcluster background over all contigs.
+    pub background: CpgBackground,
     /// Per-contig statistics, in input order.
     pub per_contig: Vec<ContigStats>,
 }
@@ -120,6 +273,7 @@ impl GenomeStats {
         self.c += k.c;
         self.g += k.g;
         self.cpg += k.cpg;
+        self.background.merge(&contig.background);
         self.per_contig.push(contig);
     }
 
@@ -130,6 +284,7 @@ impl GenomeStats {
         self.c += other.c;
         self.g += other.g;
         self.cpg += other.cpg;
+        self.background.merge(&other.background);
         self.per_contig.extend(other.per_contig);
     }
 }
@@ -186,10 +341,7 @@ mod tests {
 
     #[test]
     fn genome_stats_merge() {
-        let mk = |name: &str, s: &[u8]| ContigStats {
-            name: name.into(),
-            composition: Composition::count(s),
-        };
+        let mk = ContigStats::compute;
         let mut a = GenomeStats::default();
         a.push(mk("a", b"CG"));
         let mut b = GenomeStats::default();
@@ -198,5 +350,37 @@ mod tests {
         assert_eq!(a.cpg, 3);
         assert_eq!(a.total_len, 6);
         assert_eq!(a.per_contig.len(), 2);
+        assert_eq!(a.background.cpg, 3);
+        assert_eq!(a.background.distances.total(), 1);
+    }
+
+    #[test]
+    fn cpg_background_counts() {
+        // CpGs (C at) 0, 2, 7: distances 1 and 4.
+        let bg = CpgBackground::scan(b"CGCGATACGNA");
+        assert_eq!(bg.cpg, 3);
+        assert_eq!(bg.distances.percentile(0.0), Some(1.0));
+        assert_eq!(bg.distances.percentile(100.0), Some(4.0));
+        assert_eq!(bg.distances.percentile(50.0), Some(2.5));
+        // 10 dinucleotides, 2 contain N (GN, NA) → 8 valid; forced non-CpGs
+        // after the CpGs at 0 and 2 (GC, GA); the one at 7 is followed by GN.
+        assert_eq!(bg.independent, 8 - 2);
+        assert_eq!(CpgBackground::scan(b"ATAT").cpg_probability(), None);
+    }
+
+    #[test]
+    fn histogram_percentiles_and_merge() {
+        let mut a = DistanceHistogram::default();
+        for d in [5, 1, 9_000_000, 3] {
+            a.add(d);
+        }
+        assert_eq!(a.percentile(50.0), Some(4.0));
+        assert_eq!(a.percentile(100.0), Some(9_000_000.0));
+        let mut b = DistanceHistogram::default();
+        b.add(2);
+        a.merge(&b);
+        assert_eq!(a.total(), 5);
+        assert_eq!(a.percentile(50.0), Some(3.0));
+        assert_eq!(DistanceHistogram::default().percentile(50.0), None);
     }
 }

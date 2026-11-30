@@ -1,6 +1,8 @@
 //! The [`Detector`] abstraction (DESIGN §6) and the shipped detectors.
 
+pub mod cpgcluster;
 pub mod ucsc;
+pub mod window;
 
 use crate::error::CoreError;
 use crate::seq::ContigView;
