@@ -371,10 +371,10 @@ Tab-separated, no header, columns in this exact order:
 
 Verified against hg38 (ALGORITHMS §7, `docs/validation/ucsc_m1.md`): floats
 are printed with trailing zeros removed (`73`, `22.2`, `1`), as in the UCSC MySQL
-dumps; `obsExp` is the GGF ratio evaluated in single precision
-(`cpg / ((c·g)/length)`), which reproduces every published value. `gcNum` is the
-true C + G count; UCSC's own `gcNum` is derived from the rounded `perGc` and
-differs on ~5–7% of rows (all other columns are byte-identical).
+dumps. `obsExp` is the island's exact `obs_exp` and `gcNum` the true C + G count.
+UCSC's own values carry artefacts (single-precision `obsExp`; `gcNum` derived
+from the rounded `perGc`) that cpgisle does not reproduce, so those two columns
+differ on a small fraction of rows; all other columns are byte-identical.
 
 UCSC binning (standard scheme, coordinates < 512 Mb; use the extended scheme
 offset 4681 above that):

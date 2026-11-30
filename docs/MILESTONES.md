@@ -46,9 +46,11 @@ Goal: a usable, single-threaded tool with one validated algorithm.
 **Acceptance:** ≥ 95% reciprocal-overlap (≥ 0.9) agreement with UCSC on chr21+chr22
 both directions (target: exact); differences documented.
 *Status (2026-11-30):* **exact** on chr21+chr22 (1183/1183 masked, 1832/1832
-unmasked) and genome-wide (55,149/55,149 unmasked; 30,477/30,477 masked on contigs
-present in `hg38.fa.gz`). All `ucsc` columns identical except `gcNum` (UCSC's is
-derived from rounded `perGc`). Report: `docs/validation/ucsc_m1.md`.
+unmasked). Genome-wide: every cpgisle island is in UCSC (0 extras); UCSC has 3
+more islands at obs/exp exactly 0.6 that it keeps only through single-precision
+arithmetic, which cpgisle deliberately does not emulate (plus 1,561 rows on
+patch contigs absent from `hg38.fa.gz`). Columns identical except `gcNum` and 27
+`obsExp` values (UCSC artefacts). Report: `docs/validation/ucsc_m1.md`.
 
 ---
 

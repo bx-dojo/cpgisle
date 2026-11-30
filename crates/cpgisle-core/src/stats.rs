@@ -12,41 +12,29 @@ pub enum ObsExpFormula {
 
 impl ObsExpFormula {
     /// Observed/expected ratio for a region; `0.0` when the expected count is 0.
-    #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
+    ///
+    /// Both formulas are evaluated as one division of exact integer products
+    /// (`cpg·L / (c·g)` and `4·cpg·L / (c+g)²`), so the result is the correctly
+    /// rounded double of the exact rational value. A ratio of exactly 3/5 is
+    /// therefore *not* `> 0.6`.
+    #[allow(clippy::cast_precision_loss)] // exact below 2^53, correctly rounded above
     pub fn compute(self, length: u64, c: u64, g: u64, cpg: u64) -> f64 {
-        match self {
-            Self::Ggf => {
-                if c == 0 || g == 0 {
-                    0.0
-                } else {
-                    (cpg as f64 * length as f64) / (c as f64 * g as f64)
-                }
-            }
-            Self::Saxonov => {
-                if c + g == 0 || length == 0 {
-                    0.0
-                } else {
-                    let half = (c + g) as f64 / 2.0;
-                    cpg as f64 / (half * half / length as f64)
-                }
-            }
+        let (num, den) = match self {
+            Self::Ggf => (
+                u128::from(cpg) * u128::from(length),
+                u128::from(c) * u128::from(g),
+            ),
+            Self::Saxonov => (
+                4 * u128::from(cpg) * u128::from(length),
+                u128::from(c + g) * u128::from(c + g),
+            ),
+        };
+        if den == 0 {
+            0.0
+        } else {
+            num as f64 / den as f64
         }
     }
-}
-
-/// Gardiner-Garden & Frommer obs/exp evaluated in single precision as
-/// `cpg / ((c * g) / length)` — the arithmetic behind the UCSC `cpgIslandExt`
-/// values (reproduces every published hg38 `obsExp` and the islands kept at an
-/// exact ratio of 0.6; ALGORITHMS §1). Used by the `ucsc` detector's filter
-/// and the `ucsc` writer; reported statistics use [`ObsExpFormula::compute`].
-/// Returns 0 when `c` or `g` is 0.
-#[allow(clippy::cast_precision_loss)] // single precision is the point
-pub fn ggf_obs_exp_f32(cpg: u64, length: u64, c: u64, g: u64) -> f32 {
-    if c == 0 || g == 0 {
-        return 0.0;
-    }
-    let expected = (c as f32 * g as f32) / length as f32;
-    cpg as f32 / expected
 }
 
 /// Raw base and CpG counts of a region.
@@ -182,12 +170,18 @@ mod tests {
     }
 
     #[test]
-    fn obs_exp_ggf_single_precision() {
-        // hg38 chr12:9569741-9570065: exact ratio 26*324/(117*120) = 0.6.
-        let exact = ObsExpFormula::Ggf.compute(324, 117, 120, 26);
-        assert!(exact <= 0.6);
-        assert!(f64::from(ggf_obs_exp_f32(26, 324, 117, 120)) > 0.6);
-        assert!(ggf_obs_exp_f32(1, 10, 0, 3).abs() < f32::EPSILON);
+    fn obs_exp_exact_ratio() {
+        // hg38 chr12:9569741-9570065: 26*324/(117*120) is exactly 3/5, so it
+        // does not pass a strict `> 0.6` filter (UCSC keeps it because it
+        // evaluates the ratio in single precision).
+        assert!(ObsExpFormula::Ggf.compute(324, 117, 120, 26) <= 0.6);
+        // hg38 chr22:32443223-32443459: exactly 0.885.
+        assert!((ObsExpFormula::Ggf.compute(236, 80, 60, 18) - 0.885).abs() < f64::EPSILON);
+        assert!(ObsExpFormula::Ggf.compute(10, 0, 3, 1).abs() < f64::EPSILON);
+        // Large counts: the integer products exceed 2^53 without overflow.
+        let big = 3_000_000_000;
+        assert!((ObsExpFormula::Ggf.compute(4 * big, big, big, big) - 4.0).abs() < 1e-12);
+        assert!((ObsExpFormula::Saxonov.compute(4 * big, big, big, big) - 4.0).abs() < 1e-12);
     }
 
     #[test]

@@ -5,9 +5,10 @@
 //! dinucleotide scores +17 for CG and −1 otherwise, maximally scoring segments
 //! are identified, and a segment is kept if GC > 50%, length > 200 bp and
 //! obs/exp > 0.6 (Gardiner-Garden & Frommer, J Mol Biol 1987). The text says
-//! "GC content of 50% or greater", but the published hg38 tables reject every
-//! segment with GC of exactly 50% and evaluate obs/exp in single precision;
-//! both are reproduced here (verified genome-wide, ALGORITHMS §1, §7). Maximal
+//! "GC content of 50% or greater"; we follow Gardiner-Garden & Frommer's
+//! "greater than 50%", which is also what the published hg38 tables do. All
+//! ratios are evaluated exactly (no single-precision emulation; ALGORITHMS §1,
+//! §7). Maximal
 //! segments are found with the linear-time algorithm of Ruzzo & Tompa,
 //! ISMB 1999. Spec: `docs/ALGORITHMS.md` §1. Clean-room implementation; no
 //! code from UCSC kent was consulted.
@@ -16,7 +17,7 @@ use crate::detect::{DetectOutput, Detector, RawIsland, islands_are_valid};
 use crate::error::CoreError;
 use crate::region::IslandStats;
 use crate::seq::ContigView;
-use crate::stats::{ObsExpFormula, ggf_obs_exp_f32};
+use crate::stats::ObsExpFormula;
 
 /// How maximal scoring segments are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -46,8 +47,7 @@ pub struct UcscParams {
     pub min_gc: f64,
     /// Islands must have obs/exp strictly greater than this.
     pub min_obs_exp: f64,
-    /// Obs/exp formula used for filtering. `Ggf` is evaluated in single
-    /// precision, as UCSC does ([`ggf_obs_exp_f32`]).
+    /// Obs/exp formula used for filtering.
     pub formula: ObsExpFormula,
 }
 
@@ -114,13 +114,7 @@ impl UcscDetector {
     /// Acceptance filter: length > min, GC > min, obs/exp > min.
     pub fn passes(&self, stats: &IslandStats) -> bool {
         let p = &self.params;
-        let obs_exp = match p.formula {
-            ObsExpFormula::Ggf => {
-                f64::from(ggf_obs_exp_f32(stats.cpg, stats.length, stats.c, stats.g))
-            }
-            ObsExpFormula::Saxonov => stats.obs_exp,
-        };
-        stats.length > p.min_length && stats.gc_fraction > p.min_gc && obs_exp > p.min_obs_exp
+        stats.length > p.min_length && stats.gc_fraction > p.min_gc && stats.obs_exp > p.min_obs_exp
     }
 }
 

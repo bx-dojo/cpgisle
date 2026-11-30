@@ -52,15 +52,16 @@ proper subsequence scores lower; P2: no proper supersequence satisfies P1).
 ### Filter (defaults; all configurable)
 - `L > 200` (verified: track description says "length greater than 200 bp"; the
   shortest island in both hg38 tables is 201 bp)
-- `GC > 0.50` — **strict**, although the track text says "50% or greater": the
-  published tables reject every segment with GC of exactly 50% (verified
-  genome-wide, 9 cases)
-- `O/E_ggf > 0.6`, with O/E evaluated in **single precision** as
-  `CpG / ((C·G)/L)` (the published `obsExp` values match this exactly, and
-  islands with an exact ratio of 0.6 are kept because 0.6 in single precision
-  is 0.6000000238). Reported statistics stay double precision; only the filter
-  and the `ucsc` writer's `obsExp` column use this value. With
-  `--obs-exp-formula saxonov` the filter uses the double-precision Saxonov value.
+- `GC > 0.50` — **strict**, as in Gardiner-Garden & Frommer ("greater than
+  50%"). The UCSC track text says "50% or greater", but the published tables
+  also reject every segment with GC of exactly 50% (verified genome-wide, 9 cases).
+- `O/E_ggf > 0.6`, with O/E the **exact** ratio `CpG·L / (C·G)` (one division of
+  exact integer products → correctly rounded double). A ratio of exactly 3/5 does
+  not pass. UCSC evaluates O/E in single precision and therefore keeps the three
+  hg38 islands with an exact ratio of 0.6 (0.6 in single precision is
+  0.6000000238); this is an artefact, not part of the method, and is
+  deliberately **not** reproduced (decision 2026-11-30: prefer the most accurate
+  computation over bug-compatibility with other tools).
 
 Score reported: segment score.
 
@@ -264,8 +265,8 @@ coordinates instead.
 | UCSC length comparison (> vs ≥ 200) | **resolved** 2026-11-30 | `>`: track text "greater than 200 bp"; minimum length in both hg38 tables is 201. |
 | UCSC masked/unmasked tables + masking used | **resolved** 2026-11-30 | Both exist. `cpgIslandExt` = hard-masked (`maskOutFa hard`), reproduced by `--mask soft` on UCSC soft-masked FASTA; `cpgIslandExtUnmasked` = unmasked, reproduced by `--mask none`. |
 | UCSC GC comparison (≥ vs >) | **resolved** 2026-11-30 | Effectively `>`: all 9 genome-wide segments with GC exactly 50% are absent from both tables (contradicts the track text "50% or greater"). |
-| UCSC obs/exp precision | **resolved** 2026-11-30 | Single precision, `cpg / ((c·g)/length)`, both for the filter (3 islands at exact ratio 0.6 kept) and the published column. Whole-genome result: exact match of all 55,149 unmasked islands and of all 30,477 masked islands on contigs present in `hg38.fa.gz`. |
-| `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). `obsExp` is computed in single precision as `cpg / (c·g/length)` (exact 0.885 is published as `0.88`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`; cpgisle writes the true count (differs on ~7% of rows by ±1–16). Verified on all 3015 chr21/chr22 rows. |
+| UCSC obs/exp precision | **resolved** 2026-11-30 | UCSC uses single precision, `cpg / ((c·g)/length)`, for both the filter (3 islands at exact ratio 0.6 kept) and the published column. cpgisle deliberately uses the exact ratio instead (decision 2026-11-30). Whole-genome effect: those 3 islands are not reported; `obsExp` differs at the 2nd decimal on 27 of 85,623 rows. All other islands match exactly (`docs/validation/ucsc_m1.md`). |
+| `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`. cpgisle writes the true count and the exact `obsExp` (no emulation of UCSC artefacts). Verified on all 3015 chr21/chr22 rows. |
 | Takai–Jones procedure steps/constants | open | |
 | GGF preset comparison operators | open | |
 | CpGcluster distance definition | open | |

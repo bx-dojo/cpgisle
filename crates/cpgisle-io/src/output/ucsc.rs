@@ -4,16 +4,15 @@
 //! perGc obsExp`, no header. Number formatting follows the UCSC MySQL dumps
 //! (verified against hg38 `cpgIslandExt.txt.gz`, ALGORITHMS §7): `perCpg` and
 //! `perGc` to 1 decimal, `obsExp` to 2 decimals, trailing zeros removed.
-//! `obsExp` is the Gardiner-Garden & Frommer ratio in single precision
-//! ([`ggf_obs_exp_f32`]), which reproduces every published hg38 value (exact
-//! 0.885 is published as `0.88`). `gcNum` is the true
-//! C + G count; UCSC's own column is derived from the rounded `perGc` and can
-//! differ by a few units (see `docs/validation/ucsc_m1.md`).
+//! `obsExp` is the island's `obs_exp` statistic (exact ratio, correctly
+//! rounded) and `gcNum` the true C + G count. UCSC computes `obsExp` in single
+//! precision and derives `gcNum` from the rounded `perGc`, so those two
+//! columns can differ slightly from the published tables
+//! (`docs/validation/ucsc_m1.md`).
 
 use std::io::{self, BufWriter, Write};
 
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels};
-use cpgisle_core::stats::ggf_obs_exp_f32;
 
 use super::FeatureWriter;
 use super::fmt::trimmed;
@@ -94,7 +93,7 @@ impl<W: Write> FeatureWriter for UcscWriter<W> {
                 gc,
                 trimmed(200.0 * st.cpg as f64 / len, 1),
                 trimmed(100.0 * gc as f64 / len, 1),
-                trimmed(f64::from(ggf_obs_exp_f32(st.cpg, st.length, st.c, st.g)), 2),
+                trimmed(st.obs_exp, 2),
             )?;
         }
         Ok(())
@@ -132,17 +131,6 @@ mod tests {
         let b = ucsc_bin(1 << 29, (1 << 29) + 1);
         assert!(b > 4681);
         assert_eq!(b, 4681 + 4681 + (1 << 12));
-    }
-
-    #[test]
-    fn obs_exp_single_precision() {
-        // hg38 chr22:32443223-32443459 (unmasked): cpg 18, length 236, C 80, G 60.
-        // Exact obs/exp is 0.885; UCSC publishes 0.88.
-        assert_eq!(trimmed(18.0 * 236.0 / (80.0 * 60.0), 2), "0.89");
-        assert_eq!(
-            trimmed(f64::from(ggf_obs_exp_f32(18, 236, 80, 60)), 2),
-            "0.88"
-        );
     }
 
     #[test]
