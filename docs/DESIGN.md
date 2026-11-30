@@ -142,6 +142,11 @@ pub struct Feature {
 }
 ```
 
+IDs: `FeatureId { kind, ordinal }` displays as `cgi_000001` etc.; the collector's
+`IdAssigner` turns each contig's sorted features into `FeatureLabels { id,
+parents }` (parent island indices → run-wide island IDs). Writers receive
+`(&[Feature], &[FeatureLabels])` per contig.
+
 **Single source of truth for statistics:** `IslandStats::compute(seq, start, end,
 formula)` recounts directly from the sequence. Every detector, merge step and the
 `annotate` subcommand uses it, so reported statistics are always consistent with
@@ -201,7 +206,8 @@ pub struct GenomeStats {
 Dispatch via `Box<dyn Detector>` (once per contig — negligible); inner loops are
 monomorphic.
 
-Detectors shipped: `ucsc`, `window`, `cpgcluster` (v1); `hmm` (M7). Specs in
+Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7).
+`ggf` and `takai-jones` share one window engine (two procedures). Specs in
 `docs/ALGORITHMS.md`.
 
 Every detector's output must satisfy (enforced by `debug_assert!` and proptests):
@@ -264,13 +270,20 @@ Runner lives in the binary crate (`run.rs`). Thread pool: `rayon` with
 
 ### 8.1 Sequential input (plain/compressed FASTA, stdin)
 ```
-reader thread ──(bounded channel, cap = threads + 2)──▶ rayon workers ──▶ collector thread
-  reads contig i                                         pipeline(contig)     reorder buffer keyed by i,
-  normalizes                                                                  assigns IDs, writes
+reader thread ──(bounded channel, cap = 1)──▶ rayon workers (par_bridge) ──▶ collector (main thread)
+  reads contig i, selects                      normalize, pipeline(contig)       reorder buffer keyed by i,
+  (--contigs/…), duplicate check                                                 assigns IDs, warns, writes
 ```
-- Bounded channel caps resident sequences at ~`threads + 2` contigs.
-- Collector keeps a `BTreeMap<usize, Vec<Feature>>` and flushes in index order →
-  deterministic output while streaming.
+- Resident sequences ≤ `threads + 2`: one per worker, one queued, one being read.
+  Normalization runs on the workers (it touches every base; the reader is the
+  serial bottleneck).
+- Every message (contig, "input empty", "reading done", error) carries the
+  reader's sequence number; the collector keeps a `BTreeMap<u64, Event>` and
+  handles messages strictly in that order → output, IDs, warnings and the
+  position of an error are identical for any `--threads`. Output written before
+  an error is kept (exit 1).
+- With `--contigs`/`--contigs-file`, reading stops once every requested contig
+  was seen; names not found are reported as a warning.
 - Decompression is single-threaded in the reader (gzip is the likely bottleneck;
   measure in M2; consider `--decompress-threads` with bgzip later).
 
@@ -342,8 +355,9 @@ the kind is encoded in `name`.
 ### 10.1 `bed` (default)
 BED6: `chrom start end name score strand`
 - `name` = feature ID (`cgi_000001`, `shore_000003`, …).
-- `score` = 0–1000 integer: islands → `min(1000, round(obs_exp * 1000 / 1.5))`
-  **[OPEN: or 0]**; others 0.
+- `score` = `0` for every feature (BED's "no score"; decided 2026-11-30). A
+  scaled statistic would be an arbitrary display scale; the real values are in
+  `--bed-extra`, `tsv`, `gff3` and `json`.
 - `strand` = `.`
 - `--bed-extra` appends: `kind side parents length cpg gc_fraction obs_exp p_value`.
 
@@ -364,8 +378,12 @@ Tab-separated, no header, columns in this exact order:
 | 10 | perGc | `100 * (c+g) / length`, 1 decimal |
 | 11 | obsExp | GGF obs/exp, 2 decimals |
 
-**[VERIFY]** decimal precision and rounding against a downloaded
-`cpgIslandExt.txt.gz` row before freezing the writer.
+Verified against hg38 (ALGORITHMS §7, `docs/validation/ucsc_m1.md`): floats
+are printed with trailing zeros removed (`73`, `22.2`, `1`), as in the UCSC MySQL
+dumps. `obsExp` is the island's exact `obs_exp` and `gcNum` the true C + G count.
+UCSC's own values carry artefacts (single-precision `obsExp`; `gcNum` derived
+from the rounded `perGc`) that cpgisle does not reproduce, so those two columns
+differ on a small fraction of rows; all other columns are byte-identical.
 
 UCSC binning (standard scheme, coordinates < 512 Mb; use the extended scheme
 offset 4681 above that):
@@ -380,7 +398,10 @@ error
 ```
 #chrom start end id kind side parents members length cpg c g n gc_fraction cpg_fraction obs_exp score p_value algorithm
 ```
-Empty fields are `.`. Floats: 4 decimals, p-values in `%e`-style.
+Empty fields are `.`. Floats: 4 decimals (a whole-number `score`, e.g. the
+`ucsc` segment score, is printed without decimals), p-values in scientific notation with
+3 decimals (`3.250e-7`). `members` is filled for clusters only. An optional
+provenance line `## <provenance>` precedes the header (§10.8).
 
 ### 10.4 `gff3`
 `##gff-version 3`, 1-based closed coords, source `cpgisle`.
@@ -406,14 +427,18 @@ have them).
 ### 10.8 Provenance
 Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
 containing tool version and the full parameter set. `--no-header` suppresses it.
-For BED, `--track-line` optionally writes a UCSC `track` line.
+For BED, `--track-line` optionally writes a UCSC `track` line (without
+`useScore`, since all scores are 0).
+The provenance lists every result-affecting parameter and the input file names
+(basenames), but **not** `--threads`, `--chunk-size`, logging options or the
+output path, so output stays byte-identical across them (invariant 6).
 
 ---
 
 ## 11. CLI
 
 ```
-cpgisle detect   [OPTIONS] <INPUT>...    # find islands (+ optional annotation)
+cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional annotation)
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
                                          # (stats need --genome; clipping needs sizes)
@@ -423,21 +448,40 @@ cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/T
 cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
 ```
 
-`detect` options (grouped in `--help`):
+`cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...` — the algorithm is a required
+subcommand (decided 2026-11-30, replacing `-a/--algorithm` and `--preset`). Each
+algorithm has its own options, and **every default is the value of the
+algorithm's original publication**; any parameter can be overridden, so e.g.
+`detect ucsc --min-length 499 --min-gc 0.55 --min-obs-exp 0.65` applies
+Takai–Jones thresholds to UCSC segments. `cpgisle detect <ALGORITHM> --help`
+lists only the options that apply.
+
+| algorithm | method (defaults) | comparisons |
+|---|---|---|
+| `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
+| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `>` GC, `>` O/E **[VERIFY]** |
+| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `≥` all |
+| `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
+| `hmm` | two-state HMM (M7) | — |
+
+Comparisons are fixed per algorithm (as published); only the values are options.
+
+Options (grouped in `--help`):
 
 ```
-Algorithm
-  -a, --algorithm <ucsc|window|cpgcluster|hmm>   [default: ucsc]
-      --preset <ggf|takai-jones>                 window presets
+Thresholds            (ucsc, ggf, takai-jones; defaults per table above)
       --min-length <BP>  --min-gc <FRAC>  --min-obs-exp <RATIO>
-      --obs-exp-formula <ggf|saxonov>            [default: ggf]
-      --window <BP>  --window-mode <union|takai-jones>  --reevaluate   (window)
-      --cg-score <INT> [17]  --non-cg-score <INT> [-1]
-      --min-score <INT> [0]  --segment-mode <rt|reset> [rt]     (ucsc)
-      --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
-      --stats-scope <genome|contig> [genome]                    (cpgcluster)
-      --hmm-params <TOML>  --hmm-decode <viterbi|posterior>
-      --hmm-min-post <P> [0.5]  --hmm-break-n <BP> [1000]       (hmm, M7)
+Algorithm             (only the selected algorithm's options)
+  ucsc:        --cg-score <INT> [17]  --non-cg-score <INT> [-1]
+               --min-score <INT> [0]  --segment-mode <rt|reset> [rt]
+  ggf:         --window <BP> [200]  --reevaluate
+  takai-jones: --window <BP> [200]
+  cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
+               --stats-scope <genome|contig> [genome]
+  hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]
+               --min-post <P> [0.5]  --break-n <BP> [1000]  --track <PATH> (bedGraph)
+Statistics
+      --obs-exp-formula <ggf|saxonov>  [default: ggf]
 Sequence
       --mask <none|soft>             soft: lowercase → N         [default: none]
       --contigs <LIST>  --contigs-file <FILE>  --exclude-regex <RE>
@@ -451,7 +495,6 @@ Annotation
 Output
   -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
   -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line
-      --track <PATH>                 write ScoreTrack as bedGraph (hmm)
 Performance
   -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off] (M6)
 General
@@ -459,8 +502,9 @@ General
 ```
 
 Option validation happens in one place (`cli.rs` → `RunConfig`), producing
-actionable errors (e.g. `--preset` with `--algorithm ucsc` is an error).
-`--config <TOML>` mirroring the CLI is a nice-to-have (later).
+actionable errors. Options of another algorithm are rejected by the parser
+(e.g. `detect ucsc --window 300`). `--config <TOML>` mirroring the CLI is a
+nice-to-have (later).
 
 Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 
@@ -495,13 +539,15 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 
 ---
 
-## 14. Performance targets (initial, revisit after M2)
+## 14. Performance targets (revised after M2; results in `docs/BENCHMARKS.md`)
 
-- UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s wall.
-- Peak RSS ≈ (threads + 2) × largest contig + small overhead (≈ 3 GB at 8 threads
-  for hg38 before chunking).
+- UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s wall (M2: 5.3 s).
+- Peak RSS ≤ (threads + 2) × largest contig + small overhead (≈ 2.5 GB bound at
+  8 threads for hg38 before chunking; M2: 1.04 GB).
+- Sequential input (plain/gzip FASTA, stdin): wall time within 15% of
+  reader-only time at ≥ 4 threads — the single reader is the limit (M2: met).
 - Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling
-  (bounded by chr1 until M6).
+  (bounded by chr1 until M6) — checked in M5.
 
 ---
 
@@ -520,7 +566,8 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | Small vectors | `smallvec` |
 | Errors | `thiserror`, `anyhow` |
 | Logging/progress | `tracing`, `tracing-subscriber`, `indicatif` |
-| Testing | `proptest`, `insta`, `assert_cmd`, `predicates`, `tempfile`, `criterion` |
+| Testing | `proptest`, `insta`, `assert_cmd`, `predicates`, `tempfile`, `criterion` (0.7: 0.8 needs Rust 1.86 > MSRV) |
+| Contig name patterns | `regex` (approved 2026-11-30 for `--exclude-regex`) |
 
 Licensing rule: permissive licenses only. **Do not copy or port code from UCSC
 kent (`cpg_lh.c`), EMBOSS (GPL), or other tools.** Implement from the published

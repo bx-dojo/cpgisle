@@ -36,48 +36,70 @@ positive element (a CpG), so a segment over score positions `[p, q]` maps to bas
 Optional `--min-score T` (default 0 → any positive segment) drops segments with
 total score ≤ T before filtering.
 
-**[VERIFY]** Whether the UCSC result corresponds to the Ruzzo–Tompa set or to a
-simpler "reset when running sum ≤ 0, recurse into spans above threshold" variant.
-Decide empirically in M1 by comparing both variants against hg38 `cpgIslandExt`
-on chr21/chr22; keep the closer one as default and the other as
-`--segment-mode <rt|reset>` if differences are material.
+**[VERIFIED 2026-11-30]** UCSC's segments are the Ruzzo–Tompa set: `rt` reproduces
+every hg38 chr21/chr22 island exactly (both tables), while the `reset` variant
+(running sum reset at ≤ 0, one segment per positive excursion ending at its
+maximum) misses 30/1183 masked and 70/1832 unmasked islands — the tails after a
+running-sum peak. `rt` is the default; `reset` is kept as `--segment-mode reset`.
+See `docs/validation/ucsc_m1.md`.
+
+Implementation note: the candidate list is flushed whenever the running sum
+drops to or below the left cumulative score of every open candidate (no later
+element can merge across such a point), which bounds memory on long contigs.
+A property test checks the output against the formal definition (P1: every
+proper subsequence scores lower; P2: no proper supersequence satisfies P1).
 
 ### Filter (defaults; all configurable)
-- `L > 200` **[VERIFY ">" vs "≥" against downloaded track: min length present]**
-- `GC ≥ 0.50`
-- `O/E_ggf > 0.6`
+- `L > 200` (verified: track description says "length greater than 200 bp"; the
+  shortest island in both hg38 tables is 201 bp)
+- `GC > 0.50` — **strict**, as in Gardiner-Garden & Frommer ("greater than
+  50%"). The UCSC track text says "50% or greater", but the published tables
+  also reject every segment with GC of exactly 50% (verified genome-wide, 9 cases).
+- `O/E_ggf > 0.6`, with O/E the **exact** ratio `CpG·L / (C·G)` (one division of
+  exact integer products → correctly rounded double). A ratio of exactly 3/5 does
+  not pass. UCSC evaluates O/E in single precision and therefore keeps the three
+  hg38 islands with an exact ratio of 0.6 (0.6 in single precision is
+  0.6000000238); this is an artefact, not part of the method, and is
+  deliberately **not** reproduced (decision 2026-11-30: prefer the most accurate
+  computation over bug-compatibility with other tools).
 
 Score reported: segment score.
 
 ### Validation (M1 acceptance)
-Compare to UCSC hg38 `cpgIslandExt` (masked) and `cpgIslandExtUnmasked`
-**[VERIFY both tables exist and which sequence masking produced each]** on chr21
-and chr22:
+Compare to UCSC hg38 `cpgIslandExt` (masked) and `cpgIslandExtUnmasked` on chr21
+and chr22. Verified from the track descriptions: `cpgIslandExt` is computed on
+**hard-masked** sequence (`twoBitToFa | maskOutFa stdin hard | cpg_lh`, masked
+bases → N), `cpgIslandExtUnmasked` on the unmasked sequence. The UCSC chromosome
+FASTA files are soft-masked, so `--mask soft` reproduces `cpgIslandExt` and
+`--mask none` reproduces `cpgIslandExtUnmasked`. In the masked table, `length`
+includes masked (N) bases and `cpgNum`/`gcNum` exclude them — the same N
+convention as DESIGN §4.
 - ≥ 95% of UCSC islands have a cpgisle island with reciprocal overlap ≥ 0.9, and
   vice versa; target exact match; document every systematic difference.
 
 ---
 
-## 2. `window` — threshold / sliding window
+## 2. `ggf` and `takai-jones` — threshold / sliding window
 
 Thresholds originate from Gardiner-Garden & Frommer (1987) and were revised by
-Takai & Jones (PNAS 2002). Two procedures share one incremental window engine.
+Takai & Jones (PNAS 2002). The two algorithms (`detect ggf`, `detect takai-jones`)
+share one incremental window engine and differ in procedure and defaults.
 
 ### Incremental window engine
 Window `[i, i+W)`, step 1. Maintain `C`, `G`, `CpG` in O(1) per step: when sliding,
 remove base `s[i]` (and a CpG at `i` if `s[i..i+2]=CG`), add base `s[i+W]` (and a
 CpG at `i+W-1` if `s[i+W-1..i+W+1]=CG`). Unit-test against brute-force recount.
 
-### Mode `union` (EMBOSS-like; default for `--preset ggf`)
+### Procedure `union` (`ggf`; EMBOSS-like)
 1. Mark every window that passes `GC ⋈ min_gc` and `O/E ⋈ min_oe`.
 2. Union overlapping/adjacent passing windows into regions.
 3. Keep regions with `L ⋈ min_length`. Islands are *not* re-evaluated as a whole
    unless `--reevaluate` is set (then trim ends 1 bp at a time until the whole
    region passes, drop if it falls below min length).
 
-(`⋈` is `>` or `≥` per preset.)
+(`⋈` is `>` or `≥` per algorithm, see the table below.)
 
-### Mode `takai-jones`
+### Procedure `takai-jones`
 Procedure as described in Takai & Jones 2002 **[VERIFY every step and constant]**:
 1. Place a 200-bp window at the sequence start.
 2. Slide 1 bp at a time until the window meets the criteria.
@@ -91,13 +113,14 @@ Procedure as described in Takai & Jones 2002 **[VERIFY every step and constant]*
    (keep merge only if it passes).
 8. Keep islands with `L ≥ 500`.
 
-### Presets
-| preset | W | min_length | min_gc | min_oe | comparisons | mode |
+### Defaults
+| algorithm | W | min_length | min_gc | min_oe | comparisons | mode |
 |---|---|---|---|---|---|---|
 | `ggf` | 200 | 200 | 0.50 | 0.60 | `>` gc, `>` o/e, `≥` length **[VERIFY]** | union |
 | `takai-jones` | 200 | 500 | 0.55 | 0.65 | `≥` all | takai-jones |
 
-Any explicit `--min-*`/`--window` flag overrides the preset value.
+Every value is an option (`--min-length`, `--min-gc`, `--min-obs-exp`, `--window`);
+the comparisons are fixed per algorithm, as published.
 
 ### Validation (M3)
 Black-box comparison against EMBOSS `newcpgreport` (with matching parameters) and
@@ -178,9 +201,9 @@ simulation + hg38 (start: 1 000 and 100 000) **[OPEN]**.
 
 `N` handling: an observation involving `N` (either `s_{i−1}` or `s_i`) is treated
 as missing — emission probability 1 in both states. Runs of N longer than
-`--hmm-break-n` (default 1 000) split the sequence into independent segments.
+`--break-n` (default 1 000) split the sequence into independent segments.
 
-Parameters are loadable from TOML (`--hmm-params`); the default set is embedded.
+Parameters are loadable from TOML (`--params`); the default set is embedded.
 
 ### 4.2 Decoding
 - `viterbi` (default): log-space; backpointers stored as 1 bit per state per
@@ -189,7 +212,7 @@ Parameters are loadable from TOML (`--hmm-params`); the default set is embedded.
   (store forward vectors every √n positions, recompute blocks) or rely on M6
   chunking with overlap; produces a `ScoreTrack` (posterior P(island)), written
   as bedGraph with `--track`.
-- Islands = maximal runs of island state (viterbi) or posterior ≥ `--hmm-min-post`
+- Islands = maximal runs of island state (viterbi) or posterior ≥ `--min-post`
   (default 0.5); then optional `--min-length/--min-gc/--min-obs-exp` filters.
   `score` = mean posterior over the island (posterior mode) or log-odds (viterbi).
 
@@ -216,7 +239,7 @@ overlap statistics vs UCSC track on hg38 (expected to differ; report, don't gate
 
 - **Merge** (`--merge-gap G`): union islands with `gap ≤ G`. With
   `--merge-refilter`, merged islands must still pass the active detector's
-  acceptance filters (`ucsc`: GC/OE/length; `window`: preset thresholds;
+  acceptance filters (`ucsc`: GC/OE/length; `ggf`/`takai-jones`: their thresholds;
   `cpgcluster`: p-value recomputed on the merged region; `hmm`: optional filters);
   failing merges revert to the original islands.
 - **Flanks / clusters**: see DESIGN §7.
@@ -240,12 +263,14 @@ coordinates instead.
 ## 7. VERIFY log
 | item | status | outcome |
 |---|---|---|
-| UCSC segment variant (RT vs reset) | open | |
-| UCSC length comparison (> vs ≥ 200) | open | |
-| UCSC masked/unmasked tables + masking used | open | |
-| `ucsc` writer number formatting | open | |
+| UCSC segment variant (RT vs reset) | **resolved** 2026-11-30 | Ruzzo–Tompa: exact match of all 3015 chr21/chr22 islands (both tables); `reset` misses 30 masked / 70 unmasked islands. `rt` default, `reset` kept as option. |
+| UCSC length comparison (> vs ≥ 200) | **resolved** 2026-11-30 | `>`: track text "greater than 200 bp"; minimum length in both hg38 tables is 201. |
+| UCSC masked/unmasked tables + masking used | **resolved** 2026-11-30 | Both exist. `cpgIslandExt` = hard-masked (`maskOutFa hard`), reproduced by `--mask soft` on UCSC soft-masked FASTA; `cpgIslandExtUnmasked` = unmasked, reproduced by `--mask none`. |
+| UCSC GC comparison (≥ vs >) | **resolved** 2026-11-30 | Effectively `>`: all 9 genome-wide segments with GC exactly 50% are absent from both tables (contradicts the track text "50% or greater"). |
+| UCSC obs/exp precision | **resolved** 2026-11-30 | UCSC uses single precision, `cpg / ((c·g)/length)`, for both the filter (3 islands at exact ratio 0.6 kept) and the published column. cpgisle deliberately uses the exact ratio instead (decision 2026-11-30). Whole-genome effect: those 3 islands are not reported; `obsExp` differs at the 2nd decimal on 27 of 85,623 rows. All other islands match exactly (`docs/validation/ucsc_m1.md`). |
+| `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`. cpgisle writes the true count and the exact `obsExp` (no emulation of UCSC artefacts). Verified on all 3015 chr21/chr22 rows. |
 | Takai–Jones procedure steps/constants | open | |
-| GGF preset comparison operators | open | |
+| `ggf` comparison operators | open | |
 | CpGcluster distance definition | open | |
 | CpGcluster p-value parameterization | open | |
 | Durbin transition tables | open | |

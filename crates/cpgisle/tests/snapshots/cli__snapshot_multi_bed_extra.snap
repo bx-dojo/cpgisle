@@ -1,0 +1,8 @@
+---
+source: crates/cpgisle/tests/cli.rs
+expression: "detect(&[\"multi.fa\"], &[\"--bed-extra\", \"--track-line\"])"
+---
+track name="cpgisle" description="CpG islands (cpgisle ucsc)"
+chrA	808	1296	cgi_000001	0	.	island	.	.	488	70	0.7213	1.1031	.
+chrD	306	700	cgi_000002	0	.	island	.	.	394	50	0.7132	1.0047	.
+chrD	1501	1891	cgi_000003	0	.	island	.	.	390	59	0.7154	1.1828	.

@@ -16,9 +16,9 @@ A Rust program for **CpG island detection** with:
 | Topic | Decision |
 |---|---|
 | Language / layout | Rust, Cargo workspace: `cpgisle-core` (pure logic), `cpgisle-io`, `cpgisle` (bin) |
-| v1 algorithms | `ucsc` (running score, UCSC-compatible), `window` (GGF / Takai–Jones / custom), `cpgcluster` (distance-based) |
+| v1 algorithms | `ucsc` (running score, UCSC-compatible), `ggf` and `takai-jones` (window; all thresholds overridable), `cpgcluster` (distance-based) |
 | HMM | Deferred to M7, but the `Detector` trait already supports per-base score tracks and genome-stat pre-passes so it slots in without refactoring |
-| Validation oracle | UCSC hg38 `cpgIslandExt` for `ucsc` mode; CpGislandDB for `cpgcluster`; EMBOSS / `marceelrf/cpg` for `window` |
+| Validation oracle | UCSC hg38 `cpgIslandExt` for `ucsc` mode; CpGislandDB for `cpgcluster`; EMBOSS / `marceelrf/cpg` for `ggf`/`takai-jones` |
 | Clean room | Implement from papers; never copy other tools' code (UCSC/EMBOSS licensing) |
 | Coordinates | 0-based half-open internally |
 | Merging | Off by default (window methods can wrongly merge distinct islands — Hackenberg 2010) |
@@ -26,6 +26,9 @@ A Rust program for **CpG island detection** with:
 | Shores/shelves | Defaults 2 kb / 2 kb; precedence island > shore > shelf > open sea; overlapping flanks merged with parent attribution |
 | Parallelism | M2: one contig per task, bounded memory, ordered collector, deterministic output. M6: intra-contig chunking with byte-identical results |
 | Formats | Sniff by content; plug-in readers/writers; bgzip output by `.gz` extension |
+| Accuracy over compatibility (M1 review, 2026-11-30) | Implement the published method with the most accurate arithmetic; never emulate other tools' artefacts or bugs (e.g. UCSC single-precision obs/exp, derived `gcNum`); document differences in validation reports |
+| CLI (M1 review) | `cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...`; defaults from each algorithm's original publication, all thresholds overridable, comparisons fixed per algorithm (DESIGN §11) |
+| Outputs (M1 review) | BED score always 0; TSV keeps the fixed 19-column layout (0-based); whole-number scores printed without decimals; IDs `cgi_000001` numbered globally in output order; default `--mask none`; duplicate contig names are an error |
 
 Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 
@@ -39,15 +42,15 @@ Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 - See `docs/PRIOR_ART.md`.
 
 ## 4. Open questions (ask the user when relevant; defaults in parentheses)
-1. **Project name** (working name `cpgisle`; check crates.io/Bioconda availability before M0 publishes anything).
-2. **License** (proposed MIT OR Apache-2.0) — confirm at M0.
-3. **UCSC masking convention** for validation — which hg38 table (masked vs unmasked) and what masking produced it (resolve in M1 [VERIFY]).
-4. **BED score column** for islands (proposal: scaled obs/exp; alternative: 0).
+1. ~~**Project name**~~ — **resolved 2026-11-29: `cpgisle`.** `cpgisle`, `cpgisle-core`, `cpgisle-io` were all unregistered on crates.io at that date (Bioconda still to check before M8).
+2. ~~**License**~~ — **resolved 2026-11-29: MIT.**
+3. ~~**UCSC masking convention**~~ — **resolved 2026-11-30 (M1):** `cpgIslandExt` is computed on hard-masked sequence (reproduced by `--mask soft` on UCSC's soft-masked FASTA), `cpgIslandExtUnmasked` on unmasked sequence (`--mask none`). Both reproduced exactly; see `docs/validation/ucsc_m1.md`.
+4. ~~**BED score column**~~ — **resolved 2026-11-30: always 0** (no arbitrary scaling; statistics are in `--bed-extra` and the other formats).
 5. **GFF3 types** for shores/shelves/clusters (not SO terms) — proposal in DESIGN §10.4.
 6. **Overlapping flank attribution** (default: merge + list parents; optional midpoint split).
 7. **N bases and length** — count N in length (default, UCSC-like) or offer exclusion.
 8. **HMM default transition lengths** — tune in M7.
-9. **Environment**: does the implementation environment have network access for crates.io and validation downloads?
+9. ~~**Environment**~~ — **resolved 2026-11-29:** the implementation environment has network access; crates.io fetches and validation downloads run there.
 
 ## 5. Where to start
 1. Read `CLAUDE.md`, then `docs/DESIGN.md` and `docs/MILESTONES.md` (M0, M1).

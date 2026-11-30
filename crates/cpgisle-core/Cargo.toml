@@ -1,0 +1,25 @@
+[package]
+name = "cpgisle-core"
+description = "Core algorithms for CpG island detection (no I/O)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+keywords.workspace = true
+categories = ["science"]
+
+[dependencies]
+smallvec.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+criterion.workspace = true
+proptest.workspace = true
+
+[[bench]]
+name = "detect"
+harness = false
+
+[lints]
+workspace = true

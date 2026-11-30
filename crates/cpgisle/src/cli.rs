@@ -1,0 +1,665 @@
+//! Command-line interface definition (clap derive). See `docs/DESIGN.md` §11.
+//!
+//! `cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...`: each algorithm is a
+//! subcommand with its own options, and every parameter's default is the value
+//! of the algorithm's original publication. Options shared by all algorithms
+//! (sequence handling, annotation, output, performance) live in
+//! [`CommonArgs`].
+
+// CLI option structs are naturally made of independent on/off flags.
+#![allow(clippy::struct_excessive_bools)]
+
+use std::path::PathBuf;
+
+use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
+
+/// CpG island detection with pluggable algorithms.
+#[derive(Debug, Parser)]
+#[command(name = "cpgisle", version, propagate_version = true)]
+pub struct Cli {
+    /// Options shared by all subcommands.
+    #[command(flatten)]
+    pub general: GeneralOpts,
+
+    /// The subcommand to run.
+    #[command(subcommand)]
+    pub command: Command,
+}
+
+/// Subcommands.
+#[derive(Debug, Subcommand)]
+pub enum Command {
+    /// Find CpG islands with the chosen algorithm (and optionally annotate
+    /// shores, shelves, clusters).
+    #[command(arg_required_else_help = true)]
+    Detect {
+        /// Detection algorithm and its options.
+        #[command(subcommand)]
+        algorithm: DetectAlgorithm,
+    },
+}
+
+/// `cpgisle detect <ALGORITHM>`. Defaults follow each original publication.
+#[derive(Debug, Subcommand)]
+pub enum DetectAlgorithm {
+    /// UCSC running score (+17 CpG / −1 otherwise, maximal scoring segments),
+    /// then length > 200 bp, GC > 50%, obs/exp > 0.6.
+    #[command(arg_required_else_help = true)]
+    Ucsc(Box<UcscArgs>),
+    /// Gardiner-Garden & Frommer 1987: 200-bp windows with GC > 50% and
+    /// obs/exp > 0.6, united (planned for M3).
+    #[command(arg_required_else_help = true)]
+    Ggf(Box<GgfArgs>),
+    /// Takai & Jones 2002: length ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65
+    /// (planned for M3).
+    #[command(name = "takai-jones", arg_required_else_help = true)]
+    TakaiJones(Box<TakaiJonesArgs>),
+    /// CpGcluster (Hackenberg et al. 2006): distance-based CpG clusters with
+    /// p-values (planned for M3).
+    #[command(arg_required_else_help = true)]
+    Cpgcluster(Box<CpgclusterArgs>),
+    /// Two-state hidden Markov model (planned for M7).
+    #[command(arg_required_else_help = true)]
+    Hmm(Box<HmmArgs>),
+}
+
+impl DetectAlgorithm {
+    /// Subcommand name, as typed on the command line.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ucsc(_) => "ucsc",
+            Self::Ggf(_) => "ggf",
+            Self::TakaiJones(_) => "takai-jones",
+            Self::Cpgcluster(_) => "cpgcluster",
+            Self::Hmm(_) => "hmm",
+        }
+    }
+
+    /// Options shared by every algorithm.
+    pub fn common(&self) -> &CommonArgs {
+        match self {
+            Self::Ucsc(a) => &a.common,
+            Self::Ggf(a) => &a.common,
+            Self::TakaiJones(a) => &a.common,
+            Self::Cpgcluster(a) => &a.common,
+            Self::Hmm(a) => &a.common,
+        }
+    }
+}
+
+/// Logging and progress options (global).
+#[derive(Debug, Args)]
+#[command(next_help_heading = "General")]
+pub struct GeneralOpts {
+    /// Increase log verbosity (repeatable: -v, -vv, -vvv).
+    #[arg(short, long, action = ArgAction::Count, global = true)]
+    pub verbose: u8,
+
+    /// Only print errors.
+    #[arg(short, long, global = true, conflicts_with = "verbose")]
+    pub quiet: bool,
+
+    /// Show a progress bar on stderr.
+    #[arg(long, global = true)]
+    pub progress: bool,
+}
+
+/// Island filter thresholds, as plain values.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(clippy::struct_field_names)] // `min_*` mirrors the option names
+pub struct Thresholds {
+    /// Minimum island length in bp.
+    pub min_length: u64,
+    /// Minimum GC fraction.
+    pub min_gc: f64,
+    /// Minimum observed/expected CpG ratio.
+    pub min_obs_exp: f64,
+}
+
+/// Defines a thresholds option group whose defaults (and comparison wording in
+/// `--help`) are those of one algorithm.
+macro_rules! thresholds {
+    ($name:ident, $algo:literal, $len:literal, $len_cmp:literal,
+     $gc:literal, $oe:literal, $cmp:literal) => {
+        #[doc = concat!("Island filter thresholds of `", $algo, "`.")]
+        #[derive(Debug, Args)]
+        #[command(next_help_heading = "Thresholds")]
+        #[allow(clippy::struct_field_names)] // `min_*` mirrors the option names
+        pub struct $name {
+            #[arg(long, value_name = "BP", default_value_t = $len,
+                          help = concat!("Island length must be ", $len_cmp, " this (bp)"))]
+            pub min_length: u64,
+
+            #[arg(long, value_name = "FRAC", default_value_t = $gc,
+                          help = concat!("GC fraction (0–1) must be ", $cmp, " this"))]
+            pub min_gc: f64,
+
+            #[arg(long, value_name = "RATIO", default_value_t = $oe,
+                          help = concat!("Observed/expected CpG ratio must be ", $cmp, " this"))]
+            pub min_obs_exp: f64,
+        }
+
+        impl $name {
+            /// The threshold values.
+            #[allow(dead_code)] // `ggf`/`takai-jones` use them from M3 on
+            pub fn values(&self) -> Thresholds {
+                Thresholds {
+                    min_length: self.min_length,
+                    min_gc: self.min_gc,
+                    min_obs_exp: self.min_obs_exp,
+                }
+            }
+        }
+    };
+}
+
+thresholds!(
+    UcscThresholds,
+    "ucsc",
+    200,
+    "greater than",
+    0.5,
+    0.6,
+    "greater than"
+);
+thresholds!(
+    GgfThresholds,
+    "ggf",
+    200,
+    "at least",
+    0.5,
+    0.6,
+    "greater than"
+);
+thresholds!(
+    TakaiJonesThresholds,
+    "takai-jones",
+    500,
+    "at least",
+    0.55,
+    0.65,
+    "at least"
+);
+
+/// `cpgisle detect ucsc`.
+#[derive(Debug, Args)]
+pub struct UcscArgs {
+    /// Filter thresholds.
+    #[command(flatten)]
+    pub thresholds: UcscThresholds,
+
+    /// Running-score options.
+    #[command(flatten)]
+    pub ucsc: UcscOpts,
+
+    /// Options shared by all algorithms.
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+/// Running-score options of `ucsc`.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Algorithm")]
+pub struct UcscOpts {
+    /// Score of a CpG dinucleotide.
+    #[arg(
+        long,
+        value_name = "INT",
+        default_value_t = 17,
+        allow_negative_numbers = true
+    )]
+    pub cg_score: i64,
+
+    /// Score of any other dinucleotide.
+    #[arg(long, value_name = "INT", default_value_t = -1, allow_negative_numbers = true)]
+    pub non_cg_score: i64,
+
+    /// Drop segments with total score <= this value.
+    #[arg(
+        long,
+        value_name = "INT",
+        default_value_t = 0,
+        allow_negative_numbers = true
+    )]
+    pub min_score: i64,
+
+    /// Maximal-segment procedure.
+    #[arg(long, value_enum, default_value_t = SegmentMode::Rt)]
+    pub segment_mode: SegmentMode,
+}
+
+/// `cpgisle detect ggf`.
+#[derive(Debug, Args)]
+pub struct GgfArgs {
+    /// Filter thresholds.
+    #[command(flatten)]
+    pub thresholds: GgfThresholds,
+
+    /// Window options.
+    #[command(flatten)]
+    pub window: GgfOpts,
+
+    /// Options shared by all algorithms.
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+/// Window options of `ggf`.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Algorithm")]
+pub struct GgfOpts {
+    /// Window length in bp.
+    #[arg(long, value_name = "BP", default_value_t = 200)]
+    pub window: u64,
+
+    /// Re-evaluate united windows as a whole and trim them until they pass.
+    #[arg(long)]
+    pub reevaluate: bool,
+}
+
+/// `cpgisle detect takai-jones`.
+#[derive(Debug, Args)]
+pub struct TakaiJonesArgs {
+    /// Filter thresholds.
+    #[command(flatten)]
+    pub thresholds: TakaiJonesThresholds,
+
+    /// Window options.
+    #[command(flatten)]
+    pub window: TakaiJonesOpts,
+
+    /// Options shared by all algorithms.
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+/// Window options of `takai-jones`.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Algorithm")]
+pub struct TakaiJonesOpts {
+    /// Window length in bp.
+    #[arg(long, value_name = "BP", default_value_t = 200)]
+    pub window: u64,
+}
+
+/// `cpgisle detect cpgcluster`.
+#[derive(Debug, Args)]
+pub struct CpgclusterArgs {
+    /// Clustering options.
+    #[command(flatten)]
+    pub cluster: CpgclusterOpts,
+
+    /// Options shared by all algorithms.
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+/// Clustering options of `cpgcluster`.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Algorithm")]
+pub struct CpgclusterOpts {
+    /// Percentile of the CpG distance distribution used as the distance threshold.
+    #[arg(long, value_name = "P", default_value_t = 50.0)]
+    pub distance_percentile: f64,
+
+    /// Maximum cluster p-value.
+    #[arg(long, value_name = "P", default_value_t = 1e-5)]
+    pub max_p_value: f64,
+
+    /// Scope of the background statistics.
+    #[arg(long, value_enum, default_value_t = StatsScope::Genome)]
+    pub stats_scope: StatsScope,
+}
+
+/// `cpgisle detect hmm`.
+#[derive(Debug, Args)]
+pub struct HmmArgs {
+    /// Model and decoding options.
+    #[command(flatten)]
+    pub hmm: HmmOpts,
+
+    /// Options shared by all algorithms.
+    #[command(flatten)]
+    pub common: CommonArgs,
+}
+
+/// Model and decoding options of `hmm`.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Algorithm")]
+pub struct HmmOpts {
+    /// Model parameter file [default: embedded parameters].
+    #[arg(long, value_name = "TOML")]
+    pub params: Option<PathBuf>,
+
+    /// Decoding method.
+    #[arg(long, value_enum, default_value_t = HmmDecode::Viterbi)]
+    pub decode: HmmDecode,
+
+    /// Minimum posterior probability of the island state (posterior decoding).
+    #[arg(long, value_name = "P", default_value_t = 0.5)]
+    pub min_post: f64,
+
+    /// Split the sequence at runs of N longer than this (bp).
+    #[arg(long, value_name = "BP", default_value_t = 1000)]
+    pub break_n: u64,
+
+    /// Write the per-base score track as bedGraph to this file.
+    #[arg(long, value_name = "PATH", help_heading = "Output")]
+    pub track: Option<PathBuf>,
+}
+
+/// Options shared by every `detect` algorithm.
+#[derive(Debug, Args)]
+pub struct CommonArgs {
+    /// Input sequence file(s); `-` reads standard input.
+    #[arg(value_name = "INPUT", required = true, num_args = 1.., help_heading = None)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Shores, shelves, merging and clustering.
+    #[command(flatten)]
+    pub annotation: AnnotationOpts,
+
+    /// Output format and destination.
+    #[command(flatten)]
+    pub output: OutputOpts,
+
+    /// Threading and chunking.
+    #[command(flatten)]
+    pub performance: PerformanceOpts,
+}
+
+/// Statistics options.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Statistics")]
+pub struct StatisticsOpts {
+    /// Formula for the observed/expected CpG ratio (filters and reported values).
+    #[arg(long, value_enum, default_value_t = ObsExpFormula::Ggf)]
+    pub obs_exp_formula: ObsExpFormula,
+}
+
+/// Sequence normalization and contig selection.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Sequence")]
+pub struct SequenceOpts {
+    /// Soft-mask handling: `soft` turns lowercase (repeat-masked) bases into N.
+    #[arg(long, value_enum, default_value_t = MaskPolicy::None)]
+    pub mask: MaskPolicy,
+
+    /// Only process these contigs (comma-separated).
+    #[arg(long, value_name = "LIST", value_delimiter = ',')]
+    pub contigs: Option<Vec<String>>,
+
+    /// Only process contigs listed in this file (one name per line).
+    #[arg(long, value_name = "FILE")]
+    pub contigs_file: Option<PathBuf>,
+
+    /// Skip contigs whose name matches this regular expression.
+    #[arg(long, value_name = "RE")]
+    pub exclude_regex: Option<String>,
+
+    /// Skip contigs shorter than this many bp.
+    #[arg(long, value_name = "BP")]
+    pub min_contig_length: Option<u64>,
+
+    /// Input format (`auto` sniffs the content).
+    #[arg(long, value_enum, default_value_t = InputFormat::Auto)]
+    pub input_format: InputFormat,
+}
+
+/// Flank annotation, merging and clustering.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Annotation")]
+pub struct AnnotationOpts {
+    /// Report CpG shores (flanks adjacent to islands).
+    #[arg(long)]
+    pub shores: bool,
+
+    /// Shore width in bp.
+    #[arg(long, value_name = "BP", default_value_t = 2000)]
+    pub shore_width: u64,
+
+    /// Report CpG shelves (flanks beyond the shores).
+    #[arg(long)]
+    pub shelves: bool,
+
+    /// Shelf width in bp.
+    #[arg(long, value_name = "BP", default_value_t = 2000)]
+    pub shelf_width: u64,
+
+    /// Report open sea (everything outside islands, shores and shelves).
+    #[arg(long)]
+    pub open_sea: bool,
+
+    /// Merge islands separated by at most this many bp.
+    #[arg(long, value_name = "BP")]
+    pub merge_gap: Option<u64>,
+
+    /// Keep a merged island only if it still passes the detector's filters.
+    #[arg(long, requires = "merge_gap")]
+    pub merge_refilter: bool,
+
+    /// Group islands separated by at most this many bp into clusters.
+    #[arg(long, value_name = "BP")]
+    pub cluster_gap: Option<u64>,
+
+    /// Minimum number of islands in a reported cluster.
+    #[arg(long, value_name = "K", default_value_t = 2, requires = "cluster_gap")]
+    pub cluster_min_members: u32,
+}
+
+/// Output format and destination.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Output")]
+pub struct OutputOpts {
+    /// Output format.
+    #[arg(short, long, value_enum, default_value_t = OutputFormat::Bed)]
+    pub format: OutputFormat,
+
+    /// Output file (`-` = stdout); a `.gz` extension writes bgzip [default: stdout].
+    #[arg(short, long, value_name = "PATH|-", conflicts_with = "prefix")]
+    pub output: Option<PathBuf>,
+
+    /// Write one file per feature kind: PREFIX.islands.<ext>, PREFIX.shores.<ext>, …
+    #[arg(long, value_name = "PREFIX")]
+    pub prefix: Option<String>,
+
+    /// Append extra columns to BED output.
+    #[arg(long)]
+    pub bed_extra: bool,
+
+    /// Do not write the provenance header line.
+    #[arg(long)]
+    pub no_header: bool,
+
+    /// Write a UCSC `track` line at the top of BED output.
+    #[arg(long)]
+    pub track_line: bool,
+}
+
+/// Threading and chunking.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Performance")]
+pub struct PerformanceOpts {
+    /// Worker threads (0 = all logical cores).
+    #[arg(short, long, value_name = "N", default_value_t = 0)]
+    pub threads: usize,
+
+    /// Split contigs longer than this into chunks (0 = off).
+    #[arg(long, value_name = "BP", default_value_t = 10_000_000)]
+    pub chunk_size: u64,
+}
+
+/// Observed/expected CpG formula (`--obs-exp-formula`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ObsExpFormula {
+    /// cpg * length / (c * g) (Gardiner-Garden & Frommer 1987).
+    Ggf,
+    /// cpg / (((c + g) / 2)^2 / length) (Saxonov et al. 2006).
+    Saxonov,
+}
+
+/// Maximal-segment procedure for `ucsc` (`--segment-mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum SegmentMode {
+    /// All maximal scoring subsequences (Ruzzo & Tompa 1999).
+    Rt,
+    /// Reset when the running sum drops to zero or below.
+    Reset,
+}
+
+/// Scope of background statistics (`--stats-scope`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum StatsScope {
+    /// Statistics over all input contigs.
+    Genome,
+    /// Statistics per contig.
+    Contig,
+}
+
+/// HMM decoding (`--decode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum HmmDecode {
+    /// Most likely state path.
+    Viterbi,
+    /// Posterior state probabilities.
+    Posterior,
+}
+
+/// Soft-mask handling (`--mask`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum MaskPolicy {
+    /// Treat lowercase bases like uppercase.
+    None,
+    /// Turn lowercase bases into N.
+    Soft,
+}
+
+/// Input format (`--input-format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum InputFormat {
+    /// Detect from file content.
+    Auto,
+    /// FASTA, optionally compressed.
+    Fasta,
+    /// UCSC 2bit.
+    #[value(name = "2bit")]
+    TwoBit,
+}
+
+/// Output format (`--format`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum OutputFormat {
+    /// BED6 (optionally with extra columns).
+    Bed,
+    /// UCSC `cpgIslandExt` table layout (islands only).
+    Ucsc,
+    /// Tab-separated with header, all fields.
+    Tsv,
+    /// GFF3.
+    Gff3,
+    /// A single JSON document.
+    Json,
+    /// One JSON object per line.
+    Ndjson,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+    use clap::error::ErrorKind;
+
+    fn parse(args: &[&str]) -> Result<DetectAlgorithm, clap::Error> {
+        let mut v = vec!["cpgisle", "detect"];
+        v.extend_from_slice(args);
+        Cli::try_parse_from(v).map(|c| {
+            let Command::Detect { algorithm } = c.command;
+            algorithm
+        })
+    }
+
+    #[test]
+    fn cli_definition_is_valid() {
+        Cli::command().debug_assert();
+    }
+
+    #[test]
+    fn per_algorithm_defaults() {
+        let DetectAlgorithm::Ucsc(u) = parse(&["ucsc", "in.fa"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            u.thresholds.values(),
+            Thresholds {
+                min_length: 200,
+                min_gc: 0.5,
+                min_obs_exp: 0.6
+            }
+        );
+        assert_eq!((u.ucsc.cg_score, u.ucsc.non_cg_score), (17, -1));
+        let DetectAlgorithm::TakaiJones(t) = parse(&["takai-jones", "in.fa"]).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            t.thresholds.values(),
+            Thresholds {
+                min_length: 500,
+                min_gc: 0.55,
+                min_obs_exp: 0.65
+            }
+        );
+    }
+
+    #[test]
+    fn negative_scores_parse() {
+        let DetectAlgorithm::Ucsc(u) =
+            parse(&["ucsc", "--non-cg-score", "-2", "--min-score", "-5", "in.fa"]).unwrap()
+        else {
+            panic!()
+        };
+        assert_eq!((u.ucsc.non_cg_score, u.ucsc.min_score), (-2, -5));
+    }
+
+    #[test]
+    fn options_of_other_algorithms_are_rejected() {
+        let e = parse(&["ucsc", "--window", "300", "in.fa"]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::UnknownArgument);
+        let e = parse(&["ggf", "--cg-score", "10", "in.fa"]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::UnknownArgument);
+    }
+
+    #[test]
+    fn algorithm_is_required() {
+        let e = parse(&["in.fa"]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::InvalidSubcommand);
+    }
+
+    #[test]
+    fn contigs_are_comma_separated() {
+        let a = parse(&["ucsc", "--contigs", "chr1,chr2", "in.fa"]).unwrap();
+        assert_eq!(
+            a.common().sequence.contigs,
+            Some(vec!["chr1".to_owned(), "chr2".to_owned()])
+        );
+    }
+
+    #[test]
+    fn two_bit_value_name() {
+        let a = parse(&["ucsc", "--input-format", "2bit", "in.2bit"]).unwrap();
+        assert_eq!(a.common().sequence.input_format, InputFormat::TwoBit);
+    }
+
+    #[test]
+    fn output_conflicts_with_prefix() {
+        let e = parse(&["ucsc", "-o", "x.bed", "--prefix", "p", "in.fa"]).unwrap_err();
+        assert_eq!(e.kind(), ErrorKind::ArgumentConflict);
+    }
+}

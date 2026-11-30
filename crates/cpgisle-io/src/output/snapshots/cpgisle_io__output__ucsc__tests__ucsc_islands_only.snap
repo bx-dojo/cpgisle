@@ -1,0 +1,7 @@
+---
+source: crates/cpgisle-io/src/output/ucsc.rs
+expression: "render(OutputFormat::Ucsc, WriterOptions::default())"
+---
+585	chr1	0	240	CpG: 120	240	120	240	100	100	2
+585	chr1	1000	1290	CpG: 115	290	115	230	79.3	79.3	2.52
+585	chr2	5	300	CpG: 117	295	117	235	79.3	79.7	2.5

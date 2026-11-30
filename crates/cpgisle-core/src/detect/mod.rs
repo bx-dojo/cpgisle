@@ -1,0 +1,84 @@
+//! The [`Detector`] abstraction (DESIGN §6) and the shipped detectors.
+
+pub mod ucsc;
+
+use crate::error::CoreError;
+use crate::seq::ContigView;
+use crate::stats::GenomeStats;
+
+/// A CpG island detection algorithm.
+pub trait Detector: Send + Sync {
+    /// Short name (`ucsc`, `window`, …), reported in output.
+    fn name(&self) -> &'static str;
+
+    /// Detectors needing genome-wide statistics return true; the runner then
+    /// performs a stats pre-pass and calls [`Detector::prepare`] once before
+    /// any [`Detector::detect`].
+    fn needs_genome_stats(&self) -> bool {
+        false
+    }
+
+    /// Receive genome-wide statistics (only called if `needs_genome_stats`).
+    ///
+    /// # Errors
+    /// If the statistics make detection impossible.
+    fn prepare(&mut self, _stats: &GenomeStats) -> Result<(), CoreError> {
+        Ok(())
+    }
+
+    /// Detect islands in one contig (or chunk). Output coordinates are
+    /// relative to `view.seq`; the pipeline adds `view.offset`.
+    ///
+    /// # Errors
+    /// On invalid detector state.
+    fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError>;
+
+    /// Context (bp) a chunk needs on each side for correct results (M6).
+    /// `None` = cannot be chunked safely; run whole contigs.
+    fn chunk_overlap(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// Result of [`Detector::detect`].
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetectOutput {
+    /// Sorted, non-overlapping islands.
+    pub islands: Vec<RawIsland>,
+    /// Optional per-base / per-window score track.
+    pub track: Option<ScoreTrack>,
+}
+
+/// An island as reported by a detector, before statistics and IDs.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RawIsland {
+    /// Start (relative to the detected sequence).
+    pub start: u64,
+    /// End (exclusive).
+    pub end: u64,
+    /// Algorithm score.
+    pub score: Option<f64>,
+    /// p-value.
+    pub p_value: Option<f64>,
+}
+
+/// A score track over a sequence (e.g. HMM posterior).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScoreTrack {
+    /// Regularly spaced values: value `k` covers `[start + k*step, start + (k+1)*step)`.
+    Dense {
+        /// First position.
+        start: u64,
+        /// Distance between values.
+        step: u32,
+        /// The values.
+        values: Vec<f32>,
+    },
+}
+
+/// True if islands are sorted, non-overlapping and within `[0, len)` with
+/// `start < end` (invariant 5).
+pub fn islands_are_valid(islands: &[RawIsland], len: u64) -> bool {
+    islands.iter().all(|i| i.start < i.end && i.end <= len)
+        && islands.windows(2).all(|w| w[0].end <= w[1].start)
+}
