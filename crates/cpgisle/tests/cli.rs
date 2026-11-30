@@ -1,5 +1,6 @@
 //! End-to-end tests of the `cpgisle` binary.
 
+use std::fmt::Write as _;
 use std::fs;
 use std::path::PathBuf;
 
@@ -291,4 +292,167 @@ fn non_fasta_input_exits_1() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("not a FASTA file"));
+}
+
+/// Many contigs of very different sizes (largest first, then tiny ones), each
+/// with planted islands, so workers finish out of order and the collector
+/// must reorder.
+fn many_contigs_fasta() -> tempfile::NamedTempFile {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut next = move || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        state
+    };
+    let mut fa = String::new();
+    for i in 0..300u64 {
+        let len = if i == 0 {
+            400_000
+        } else {
+            500 + next() % 6_000
+        };
+        writeln!(fa, ">ctg{i:03} test").unwrap();
+        let mut seq = Vec::new();
+        while (seq.len() as u64) < len {
+            let in_island = (seq.len() % 3_000) < 700;
+            let r = next() % 100;
+            let b = if in_island {
+                b"CGAT"[usize::from(r >= 40) + usize::from(r >= 80) + usize::from(r >= 90)]
+            } else {
+                b"ATCG"[usize::from(r >= 30) + usize::from(r >= 60) + usize::from(r >= 80)]
+            };
+            seq.push(b);
+        }
+        for line in seq.chunks(60) {
+            fa.push_str(std::str::from_utf8(line).unwrap());
+            fa.push('\n');
+        }
+    }
+    let mut file = tempfile::Builder::new().suffix(".fa").tempfile().unwrap();
+    std::io::Write::write_all(&mut file, fa.as_bytes()).unwrap();
+    file
+}
+
+fn detect_path(path: &std::path::Path, args: &[&str]) -> String {
+    let out = cpgisle()
+        .args(["detect", "ucsc"])
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn many_contigs_identical_across_thread_counts() {
+    let fa = many_contigs_fasta();
+    let one = detect_path(fa.path(), &["-f", "tsv", "-t", "1"]);
+    assert!(one.lines().count() > 300, "expected many islands");
+    for t in ["2", "3", "8", "16"] {
+        assert_eq!(
+            one,
+            detect_path(fa.path(), &["-f", "tsv", "-t", t]),
+            "-t {t}"
+        );
+    }
+    // Contig order is input order.
+    let chroms: Vec<&str> = one
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').next().unwrap())
+        .collect();
+    let mut sorted = chroms.clone();
+    sorted.sort_unstable();
+    assert_eq!(chroms, sorted);
+}
+
+#[test]
+fn contigs_option_selects_in_input_order() {
+    let all = detect(&["multi.fa"], &[]);
+    let pick = |c: &str| -> String {
+        all.lines()
+            .filter(|l| l.starts_with(&format!("{c}\t")))
+            .fold(String::new(), |mut acc, l| {
+                writeln!(acc, "{l}").unwrap();
+                acc
+            })
+    };
+    // IDs are assigned to the selected features only, so compare coordinates.
+    let coords = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| l.split('\t').take(3).collect::<Vec<_>>().join("\t"))
+            .collect()
+    };
+    let sel = detect(&["multi.fa"], &["--contigs", "chrD,chrA"]);
+    assert_eq!(coords(&sel), coords(&(pick("chrA") + &pick("chrD"))));
+    assert!(sel.starts_with("chrA\t") && sel.contains("cgi_000001"));
+}
+
+#[test]
+fn contigs_file_and_missing_names() {
+    let mut list = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut list, b"# wanted\nchrD\t2500\n\nchrZ\n").unwrap();
+    cpgisle()
+        .args(["detect", "ucsc"])
+        .arg(fixture("multi.fa"))
+        .arg("--contigs-file")
+        .arg(list.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("chrD\t"))
+        .stderr(predicate::str::contains(
+            "requested contigs not found: chrZ",
+        ));
+}
+
+#[test]
+fn exclude_regex_and_min_contig_length() {
+    let only_a = detect(&["multi.fa"], &["--exclude-regex", "^chr[B-D]$"]);
+    assert!(only_a.lines().all(|l| l.starts_with("chrA\t")) && !only_a.is_empty());
+    // chrA is 2000 bp, chrD 2500 bp.
+    let long = detect(&["multi.fa"], &["--min-contig-length", "2001"]);
+    assert!(long.lines().all(|l| l.starts_with("chrD\t")) && !long.is_empty());
+    cpgisle()
+        .args(["detect", "ucsc", "--exclude-regex", "("])
+        .arg(fixture("multi.fa"))
+        .assert()
+        .code(2);
+}
+
+#[test]
+fn missing_contigs_file_exits_1() {
+    cpgisle()
+        .args(["detect", "ucsc", "--contigs-file", "/nonexistent/list.txt"])
+        .arg(fixture("multi.fa"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("--contigs-file"));
+}
+
+#[test]
+fn progress_is_silent_when_stderr_is_not_a_terminal() {
+    cpgisle()
+        .args(["detect", "ucsc", "--progress"])
+        .arg(fixture("multi.fa"))
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn error_after_partial_output_keeps_earlier_contigs() {
+    // The duplicate is detected after planted.fa was processed and written.
+    cpgisle()
+        .args(["detect", "ucsc", "-t", "4"])
+        .arg(fixture("planted.fa"))
+        .arg(fixture("planted.fa.gz"))
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with("planted\t"));
 }

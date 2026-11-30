@@ -270,13 +270,20 @@ Runner lives in the binary crate (`run.rs`). Thread pool: `rayon` with
 
 ### 8.1 Sequential input (plain/compressed FASTA, stdin)
 ```
-reader thread ──(bounded channel, cap = threads + 2)──▶ rayon workers ──▶ collector thread
-  reads contig i                                         pipeline(contig)     reorder buffer keyed by i,
-  normalizes                                                                  assigns IDs, writes
+reader thread ──(bounded channel, cap = 1)──▶ rayon workers (par_bridge) ──▶ collector (main thread)
+  reads contig i, selects                      normalize, pipeline(contig)       reorder buffer keyed by i,
+  (--contigs/…), duplicate check                                                 assigns IDs, warns, writes
 ```
-- Bounded channel caps resident sequences at ~`threads + 2` contigs.
-- Collector keeps a `BTreeMap<usize, Vec<Feature>>` and flushes in index order →
-  deterministic output while streaming.
+- Resident sequences ≤ `threads + 2`: one per worker, one queued, one being read.
+  Normalization runs on the workers (it touches every base; the reader is the
+  serial bottleneck).
+- Every message (contig, "input empty", "reading done", error) carries the
+  reader's sequence number; the collector keeps a `BTreeMap<u64, Event>` and
+  handles messages strictly in that order → output, IDs, warnings and the
+  position of an error are identical for any `--threads`. Output written before
+  an error is kept (exit 1).
+- With `--contigs`/`--contigs-file`, reading stops once every requested contig
+  was seen; names not found are reported as a warning.
 - Decompression is single-threaded in the reader (gzip is the likely bottleneck;
   measure in M2; consider `--decompress-threads` with bgzip later).
 
@@ -532,13 +539,15 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 
 ---
 
-## 14. Performance targets (initial, revisit after M2)
+## 14. Performance targets (revised after M2; results in `docs/BENCHMARKS.md`)
 
-- UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s wall.
-- Peak RSS ≈ (threads + 2) × largest contig + small overhead (≈ 3 GB at 8 threads
-  for hg38 before chunking).
+- UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s wall (M2: 5.3 s).
+- Peak RSS ≤ (threads + 2) × largest contig + small overhead (≈ 2.5 GB bound at
+  8 threads for hg38 before chunking; M2: 1.04 GB).
+- Sequential input (plain/gzip FASTA, stdin): wall time within 15% of
+  reader-only time at ≥ 4 threads — the single reader is the limit (M2: met).
 - Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling
-  (bounded by chr1 until M6).
+  (bounded by chr1 until M6) — checked in M5.
 
 ---
 
@@ -557,7 +566,8 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | Small vectors | `smallvec` |
 | Errors | `thiserror`, `anyhow` |
 | Logging/progress | `tracing`, `tracing-subscriber`, `indicatif` |
-| Testing | `proptest`, `insta`, `assert_cmd`, `predicates`, `tempfile`, `criterion` |
+| Testing | `proptest`, `insta`, `assert_cmd`, `predicates`, `tempfile`, `criterion` (0.7: 0.8 needs Rust 1.86 > MSRV) |
+| Contig name patterns | `regex` (approved 2026-11-30 for `--exclude-regex`) |
 
 Licensing rule: permissive licenses only. **Do not copy or port code from UCSC
 kent (`cpg_lh.c`), EMBOSS (GPL), or other tools.** Implement from the published

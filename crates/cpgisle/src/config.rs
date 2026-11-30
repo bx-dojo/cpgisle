@@ -10,6 +10,7 @@ use cpgisle_core::seq::MaskPolicy;
 use cpgisle_core::stats::ObsExpFormula;
 use cpgisle_io::input::InputFormat;
 use cpgisle_io::output::{OutputFormat, WriterOptions};
+use regex::Regex;
 
 use crate::cli::{self, CommonArgs, DetectAlgorithm, UcscArgs};
 
@@ -45,6 +46,21 @@ impl UsageError {
     }
 }
 
+/// Which contigs to process (DESIGN §11, Sequence options). A contig is
+/// processed if it is listed (when a list is given), does not match
+/// `exclude`, and is at least `min_length` bp long.
+#[derive(Debug, Clone, Default)]
+pub struct ContigSelection {
+    /// `--contigs`: names to process.
+    pub names: Option<Vec<String>>,
+    /// `--contigs-file`: file with names to process (read by the runner).
+    pub names_file: Option<PathBuf>,
+    /// `--exclude-regex`.
+    pub exclude: Option<Regex>,
+    /// `--min-contig-length` (0 = no limit).
+    pub min_length: u64,
+}
+
 /// Validated configuration of a `detect` run.
 #[derive(Debug, Clone)]
 pub struct RunConfig {
@@ -54,6 +70,8 @@ pub struct RunConfig {
     pub input_format: InputFormat,
     /// Soft-mask policy.
     pub mask: MaskPolicy,
+    /// Contig selection.
+    pub selection: ContigSelection,
     /// `ucsc` detector parameters.
     pub ucsc: UcscParams,
     /// Obs/exp formula for reported statistics.
@@ -64,8 +82,10 @@ pub struct RunConfig {
     pub format: OutputFormat,
     /// Writer options (provenance, BED extras, track line).
     pub writer: WriterOptions,
-    /// Requested worker threads (0 = all cores). M1 runs single-threaded.
+    /// Worker threads (0 = all logical cores).
     pub threads: usize,
+    /// Show a progress indicator on stderr.
+    pub progress: bool,
 }
 
 impl RunConfig {
@@ -104,6 +124,7 @@ impl RunConfig {
             cli::MaskPolicy::None => MaskPolicy::Ignore,
             cli::MaskPolicy::Soft => MaskPolicy::SoftToN,
         };
+        let selection = contig_selection(c)?;
         let input_format = match s.input_format {
             cli::InputFormat::Auto => InputFormat::Auto,
             cli::InputFormat::Fasta => InputFormat::Fasta,
@@ -114,6 +135,7 @@ impl RunConfig {
             inputs: c.inputs.clone(),
             input_format,
             mask,
+            selection,
             ucsc,
             formula,
             output,
@@ -126,6 +148,7 @@ impl RunConfig {
                 }),
             },
             threads: c.performance.threads,
+            progress: false,
         };
         if !o.no_header {
             cfg.writer.provenance = Some(cfg.provenance());
@@ -162,19 +185,58 @@ impl RunConfig {
                 MaskPolicy::SoftToN => "soft",
             },
         );
-        let names: Vec<String> = self
-            .inputs
-            .iter()
-            .map(|p| {
-                p.file_name().map_or_else(
-                    || p.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                )
-            })
-            .collect();
+        let names: Vec<String> = self.inputs.iter().map(|p| basename(p)).collect();
         s.push_str(&names.join(","));
+        let sel = &self.selection;
+        if let Some(list) = &sel.names {
+            let _ = write!(s, " contigs={}", list.join(","));
+        }
+        if let Some(path) = &sel.names_file {
+            let _ = write!(s, " contigs_file={}", basename(path));
+        }
+        if let Some(re) = &sel.exclude {
+            let _ = write!(s, " exclude_regex={}", re.as_str());
+        }
+        if sel.min_length > 0 {
+            let _ = write!(s, " min_contig_length={}", sel.min_length);
+        }
         s
     }
+}
+
+fn basename(p: &Path) -> String {
+    p.file_name().map_or_else(
+        || p.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    )
+}
+
+/// Contig selection options; the regular expression is compiled here so a
+/// bad pattern is a usage error.
+fn contig_selection(c: &CommonArgs) -> Result<ContigSelection, UsageError> {
+    let s = &c.sequence;
+    let exclude = s
+        .exclude_regex
+        .as_deref()
+        .map(|re| {
+            Regex::new(re).map_err(|e| UsageError::invalid(format!("invalid --exclude-regex: {e}")))
+        })
+        .transpose()?;
+    let names = s.contigs.as_ref().map(|list| {
+        list.iter()
+            .map(|n| n.trim().to_owned())
+            .filter(|n| !n.is_empty())
+            .collect::<Vec<_>>()
+    });
+    if names.as_ref().is_some_and(Vec::is_empty) {
+        return Err(UsageError::invalid("--contigs needs at least one name"));
+    }
+    Ok(ContigSelection {
+        names,
+        names_file: s.contigs_file.clone(),
+        exclude,
+        min_length: s.min_contig_length.unwrap_or(0),
+    })
 }
 
 /// Options planned for later milestones are reported, not silently ignored.
@@ -182,11 +244,7 @@ fn check_implemented(c: &CommonArgs) -> Result<(), UsageError> {
     let s = &c.sequence;
     let an = &c.annotation;
     let o = &c.output;
-    let later: [(&str, bool, &str); 9] = [
-        ("--contigs", s.contigs.is_some(), "M2"),
-        ("--contigs-file", s.contigs_file.is_some(), "M2"),
-        ("--exclude-regex", s.exclude_regex.is_some(), "M2"),
-        ("--min-contig-length", s.min_contig_length.is_some(), "M2"),
+    let later: [(&str, bool, &str); 5] = [
         (
             "--shores/--shelves/--open-sea",
             an.shores || an.shelves || an.open_sea,
@@ -326,7 +384,6 @@ mod tests {
     fn later_milestones_are_reported() {
         for args in [
             &["--shores"][..],
-            &["--contigs", "chr1"],
             &["-f", "gff3"],
             &["-o", "x.bed.gz"],
             &["--input-format", "2bit"],
@@ -354,6 +411,33 @@ mod tests {
     fn parameter_ranges() {
         assert!(cfg(&["--min-gc", "1.2"]).is_err());
         assert!(cfg(&["--cg-score", "0"]).is_err());
+    }
+
+    #[test]
+    fn contig_selection_options() {
+        let c = cfg(&[
+            "--contigs",
+            "chr1, chr2",
+            "--exclude-regex",
+            "_alt$",
+            "--min-contig-length",
+            "1000",
+        ])
+        .unwrap();
+        let sel = &c.selection;
+        assert_eq!(sel.names, Some(vec!["chr1".to_owned(), "chr2".to_owned()]));
+        assert!(
+            sel.exclude
+                .as_ref()
+                .unwrap()
+                .is_match("chr1_KI270762v1_alt")
+        );
+        assert_eq!(sel.min_length, 1000);
+        assert!(c.provenance().ends_with(
+            "inputs=in.fa contigs=chr1,chr2 exclude_regex=_alt$ min_contig_length=1000"
+        ));
+        let e = cfg(&["--exclude-regex", "("]).unwrap_err();
+        assert!(e.msg.contains("invalid --exclude-regex"), "{}", e.msg);
     }
 
     #[test]

@@ -103,15 +103,18 @@ pub fn normalize(seq: &mut [u8], policy: MaskPolicy) -> NormalizeReport {
         MaskPolicy::Ignore => &TABLE_IGNORE,
         MaskPolicy::SoftToN => &TABLE_SOFT,
     };
-    let mut counts = [0u64; 3];
+    // Register counters (no store-to-load chain through a counts array).
+    let (mut soft, mut other) = (0u64, 0u64);
     for b in seq.iter_mut() {
-        counts[CLASS[*b as usize] as usize] += 1;
+        let class = CLASS[*b as usize];
+        soft += u64::from(class == 1);
+        other += u64::from(class == 2);
         *b = table[*b as usize];
     }
     NormalizeReport {
-        other: counts[2],
+        other,
         soft_masked: if policy == MaskPolicy::SoftToN {
-            counts[1]
+            soft
         } else {
             0
         },

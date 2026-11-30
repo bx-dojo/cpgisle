@@ -55,16 +55,20 @@ patch contigs absent from `hg38.fa.gz`). Columns identical except `gcNum` and 27
 ---
 
 ## M2 — Contig-level parallelism
-- [ ] Runner: reader → bounded channel → rayon workers → ordered collector (DESIGN §8.1)
-- [ ] `--threads`, `--progress`, `--contigs`, `--exclude-regex`, `--min-contig-length`
-- [ ] ID assignment in collector
-- [ ] Determinism test: every e2e fixture with `--threads 1` vs `--threads 8` → identical bytes
-- [ ] Memory: verify resident sequences bounded (log peak RSS in benchmark)
-- [ ] Benchmarks: `criterion` for detector inner loop; `hyperfine` whole-genome (hg38) at 1/2/4/8 threads; record results in `docs/BENCHMARKS.md`
+- [x] Runner: reader → bounded channel → rayon workers → ordered collector (DESIGN §8.1)
+- [x] `--threads`, `--progress`, `--contigs`, `--contigs-file`, `--exclude-regex`, `--min-contig-length`
+- [x] ID assignment in collector
+- [x] Determinism test: every e2e fixture with `--threads 1` vs `--threads 8` → identical bytes (+ 300-contig stress fixture at 1/2/3/8/16 threads; whole hg38 at 1–16 threads in `scripts/bench_genome.sh`)
+- [x] Memory: verify resident sequences bounded (log peak RSS in benchmark)
+- [x] Benchmarks: `criterion` for detector inner loop; `hyperfine` whole-genome (hg38) at 1/2/4/8 threads; record results in `docs/BENCHMARKS.md`
 
 **Acceptance:** identical output across thread counts; whole-hg38 run completes;
 benchmark table committed; performance targets (DESIGN §14) checked and revised.
 After user review: first release `v0.1.0` (`release/0.1.0` → `main`).
+*Status (2026-11-30):* done. hg38 in 5.3 s (plain) / 16.9 s (gzip) at 8 threads,
+peak RSS ≤ 1.05 GB, byte-identical output at 1–16 threads. Sequential input is
+reader-bound (detection fully overlapped from 4 threads). See
+`docs/BENCHMARKS.md`.
 
 ---
 

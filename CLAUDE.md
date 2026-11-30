@@ -46,11 +46,12 @@ cargo test --workspace                       # all tests
 cargo test -p cpgisle-core detect::ucsc      # one module
 cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all -- --check
-cargo bench -p cpgisle-core                  # criterion (M2+)
+cargo bench -p cpgisle-core                  # criterion: normalize + ucsc detector, 10 Mb
 cargo run --release -- detect ucsc tests/data/planted.fa -f tsv
 scripts/make_fixtures.py                     # regenerate tests/data fixtures (deterministic)
 scripts/fetch_validation_data.sh [genome]    # needs network; data → validation/ (gitignored)
 scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, or whole hg38)
+scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 ```
 
 ## Architecture (short)

@@ -4,6 +4,7 @@
 
 mod cli;
 mod config;
+mod progress;
 mod run;
 
 use std::io::{self, IsTerminal};
@@ -20,10 +21,11 @@ fn main() -> ExitCode {
     init_logging(&cli.general);
     let result = match &cli.command {
         Command::Detect { algorithm } => {
-            let cfg = match RunConfig::from_detect(algorithm) {
+            let mut cfg = match RunConfig::from_detect(algorithm) {
                 Ok(cfg) => cfg,
                 Err(e) => Cli::command().error(e.kind, e.msg).exit(),
             };
+            cfg.progress = cli.general.progress;
             run::detect(&cfg)
         }
     };
@@ -50,7 +52,7 @@ fn init_logging(g: &GeneralOpts) {
         }
     };
     tracing_subscriber::fmt()
-        .with_writer(io::stderr)
+        .with_writer(progress::StderrLog)
         .with_max_level(level)
         .with_ansi(io::stderr().is_terminal())
         .with_target(false)

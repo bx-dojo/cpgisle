@@ -3,7 +3,7 @@
 pub mod fasta;
 pub mod sniff;
 
-pub use fasta::{Contig, FastaReader};
+pub use fasta::{Contig, FastaReader, RawContig};
 
 /// Input format selection (`--input-format`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

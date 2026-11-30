@@ -25,6 +25,10 @@ thiserror = "2"
 # Binary
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
+crossbeam-channel = "0.5"
+indicatif = "0.18"
+rayon = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-perl"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }
 
@@ -33,6 +37,8 @@ assert_cmd = "2"
 insta = "1"
 predicates = "3"
 proptest = "1"
+criterion = { version = "0.7", default-features = false, features = ["cargo_bench_support"] }
+tempfile = "3"
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
