@@ -293,8 +293,8 @@ reader thread ──(bounded channel, cap = 1)──▶ rayon workers (par_bridg
   reorders by input order.
 
 ### 8.3 Genome-stats pre-pass
-Only when `detector.needs_genome_stats()` and `--stats-scope genome` (default for
-CpGcluster). Random-access input: parallel pass over contigs. Sequential input:
+Only when `detector.needs_genome_stats()`, i.e. `cpgcluster --stats-scope genome`
+(the default is `contig`, as in the paper). Random-access input: parallel pass over contigs. Sequential input:
 read the file twice (gz re-decompression cost is acceptable); for stdin, error out
 with a hint to use `--stats-scope contig`.
 
@@ -459,8 +459,8 @@ lists only the options that apply.
 | algorithm | method (defaults) | comparisons |
 |---|---|---|
 | `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
-| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `>` GC, `>` O/E **[VERIFY]** |
-| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `≥` all |
+| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `≥` GC, `>` O/E |
+| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `>` length, `≥` GC, `≥` O/E |
 | `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
 | `hmm` | two-state HMM (M7) | — |
 
@@ -477,7 +477,7 @@ Algorithm             (only the selected algorithm's options)
   ggf:         --window <BP> [200]  --reevaluate
   takai-jones: --window <BP> [200]
   cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
-               --stats-scope <genome|contig> [genome]
+               --stats-scope <contig|genome> [contig]
   hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]
                --min-post <P> [0.5]  --break-n <BP> [1000]  --track <PATH> (bedGraph)
 Statistics

@@ -46,16 +46,16 @@ pub enum DetectAlgorithm {
     /// then length > 200 bp, GC > 50%, obs/exp > 0.6.
     #[command(arg_required_else_help = true)]
     Ucsc(Box<UcscArgs>),
-    /// Gardiner-Garden & Frommer 1987: 200-bp windows with GC > 50% and
-    /// obs/exp > 0.6, united (planned for M3).
+    /// Gardiner-Garden & Frommer 1987: 200-bp windows with GC ≥ 50% and
+    /// obs/exp > 0.6, united.
     #[command(arg_required_else_help = true)]
     Ggf(Box<GgfArgs>),
-    /// Takai & Jones 2002: length ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65
+    /// Takai & Jones 2002: length > 500 bp, GC ≥ 55%, obs/exp ≥ 0.65
     /// (planned for M3).
     #[command(name = "takai-jones", arg_required_else_help = true)]
     TakaiJones(Box<TakaiJonesArgs>),
-    /// CpGcluster (Hackenberg et al. 2006): distance-based CpG clusters with
-    /// p-values (planned for M3).
+    /// CpGcluster (Hackenberg et al. 2006): CpGs closer than the median
+    /// distance form clusters, kept if p < 1e-5.
     #[command(arg_required_else_help = true)]
     Cpgcluster(Box<CpgclusterArgs>),
     /// Two-state hidden Markov model (planned for M7).
@@ -120,7 +120,7 @@ pub struct Thresholds {
 /// `--help`) are those of one algorithm.
 macro_rules! thresholds {
     ($name:ident, $algo:literal, $len:literal, $len_cmp:literal,
-     $gc:literal, $oe:literal, $cmp:literal) => {
+     $gc:literal, $gc_cmp:literal, $oe:literal, $oe_cmp:literal) => {
         #[doc = concat!("Island filter thresholds of `", $algo, "`.")]
         #[derive(Debug, Args)]
         #[command(next_help_heading = "Thresholds")]
@@ -131,11 +131,11 @@ macro_rules! thresholds {
             pub min_length: u64,
 
             #[arg(long, value_name = "FRAC", default_value_t = $gc,
-                          help = concat!("GC fraction (0–1) must be ", $cmp, " this"))]
+                          help = concat!("GC fraction (0–1) must be ", $gc_cmp, " this"))]
             pub min_gc: f64,
 
             #[arg(long, value_name = "RATIO", default_value_t = $oe,
-                          help = concat!("Observed/expected CpG ratio must be ", $cmp, " this"))]
+                          help = concat!("Observed/expected CpG ratio must be ", $oe_cmp, " this"))]
             pub min_obs_exp: f64,
         }
 
@@ -159,6 +159,7 @@ thresholds!(
     200,
     "greater than",
     0.5,
+    "greater than",
     0.6,
     "greater than"
 );
@@ -168,6 +169,7 @@ thresholds!(
     200,
     "at least",
     0.5,
+    "at least",
     0.6,
     "greater than"
 );
@@ -175,8 +177,9 @@ thresholds!(
     TakaiJonesThresholds,
     "takai-jones",
     500,
-    "at least",
+    "greater than",
     0.55,
+    "at least",
     0.65,
     "at least"
 );
@@ -307,7 +310,7 @@ pub struct CpgclusterOpts {
     pub max_p_value: f64,
 
     /// Scope of the background statistics.
-    #[arg(long, value_enum, default_value_t = StatsScope::Genome)]
+    #[arg(long, value_enum, default_value_t = StatsScope::Contig)]
     pub stats_scope: StatsScope,
 }
 
@@ -518,10 +521,10 @@ pub enum SegmentMode {
 /// Scope of background statistics (`--stats-scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum StatsScope {
-    /// Statistics over all input contigs.
-    Genome,
-    /// Statistics per contig.
+    /// Statistics per contig (as in the paper).
     Contig,
+    /// Statistics over all input contigs (reads the input twice).
+    Genome,
 }
 
 /// HMM decoding (`--decode`).
