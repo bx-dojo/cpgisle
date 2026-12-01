@@ -9,14 +9,18 @@ use cpgisle_core::CoreError;
 use cpgisle_core::detect::Detector;
 use cpgisle_core::detect::cpgcluster::{CpgclusterDetector, CpgclusterParams, StatsScope};
 use cpgisle_core::detect::ucsc::{SegmentMode, UcscDetector, UcscParams};
-use cpgisle_core::detect::window::{Comparison, Criteria, GgfDetector, GgfParams};
+use cpgisle_core::detect::window::{
+    Comparison, Criteria, GgfDetector, GgfParams, TakaiJonesDetector, TakaiJonesParams,
+};
 use cpgisle_core::seq::MaskPolicy;
 use cpgisle_core::stats::ObsExpFormula;
 use cpgisle_io::input::InputFormat;
 use cpgisle_io::output::{OutputFormat, WriterOptions};
 use regex::Regex;
 
-use crate::cli::{self, CommonArgs, CpgclusterArgs, DetectAlgorithm, GgfArgs, UcscArgs};
+use crate::cli::{
+    self, CommonArgs, CpgclusterArgs, DetectAlgorithm, GgfArgs, TakaiJonesArgs, UcscArgs,
+};
 
 /// A usage error, reported like clap's own errors (exit code 2).
 #[derive(Debug)]
@@ -72,6 +76,8 @@ pub enum AlgorithmParams {
     Ucsc(UcscParams),
     /// `detect ggf`.
     Ggf(GgfParams),
+    /// `detect takai-jones`.
+    TakaiJones(TakaiJonesParams),
     /// `detect cpgcluster`.
     Cpgcluster(CpgclusterParams),
 }
@@ -82,6 +88,7 @@ impl AlgorithmParams {
         match self {
             Self::Ucsc(_) => "ucsc",
             Self::Ggf(_) => "ggf",
+            Self::TakaiJones(_) => "takai-jones",
             Self::Cpgcluster(_) => "cpgcluster",
         }
     }
@@ -94,6 +101,7 @@ impl AlgorithmParams {
         Ok(match *self {
             Self::Ucsc(p) => Box::new(UcscDetector::new(p)?),
             Self::Ggf(p) => Box::new(GgfDetector::new(p)?),
+            Self::TakaiJones(p) => Box::new(TakaiJonesDetector::new(p)?),
             Self::Cpgcluster(p) => Box::new(CpgclusterDetector::new(p)?),
         })
     }
@@ -118,6 +126,10 @@ impl AlgorithmParams {
             Self::Ggf(p) => format!(
                 "min_length={} min_gc={} min_obs_exp={} window={} reevaluate={}",
                 p.min_length, p.criteria.min_gc, p.criteria.min_obs_exp, p.window, p.reevaluate
+            ),
+            Self::TakaiJones(p) => format!(
+                "min_length={} min_gc={} min_obs_exp={} window={} min_cpg={}",
+                p.min_length, p.criteria.min_gc, p.criteria.min_obs_exp, p.window, p.min_window_cpg
             ),
             Self::Cpgcluster(p) => format!(
                 "distance_percentile={} max_p_value={:e} stats_scope={}",
@@ -174,10 +186,8 @@ impl RunConfig {
             DetectAlgorithm::Ucsc(a) => AlgorithmParams::Ucsc(ucsc_params(a, formula)),
             DetectAlgorithm::Ggf(a) => AlgorithmParams::Ggf(ggf_params(a, formula)),
             DetectAlgorithm::Cpgcluster(a) => AlgorithmParams::Cpgcluster(cpgcluster_params(a)?),
-            DetectAlgorithm::TakaiJones(_) => {
-                return Err(UsageError::unsupported(
-                    "`detect takai-jones` is not implemented yet (planned for M3)",
-                ));
+            DetectAlgorithm::TakaiJones(a) => {
+                AlgorithmParams::TakaiJones(takai_jones_params(a, formula))
             }
             DetectAlgorithm::Hmm(_) => {
                 return Err(UsageError::unsupported(
@@ -409,6 +419,23 @@ fn ggf_params(a: &GgfArgs, formula: ObsExpFormula) -> GgfParams {
     }
 }
 
+/// `takai-jones` detector parameters (comparisons as published; ALGORITHMS §2).
+fn takai_jones_params(a: &TakaiJonesArgs, formula: ObsExpFormula) -> TakaiJonesParams {
+    let t = a.thresholds.values();
+    TakaiJonesParams {
+        window: a.window.window,
+        min_length: t.min_length,
+        criteria: Criteria {
+            min_gc: t.min_gc,
+            min_obs_exp: t.min_obs_exp,
+            formula,
+            ..TakaiJonesParams::default().criteria
+        },
+        min_window_cpg: a.window.min_cpg,
+        ..TakaiJonesParams::default()
+    }
+}
+
 /// `cpgcluster` detector parameters. Genome-scope statistics need a second
 /// pass over the input, which standard input cannot provide.
 fn cpgcluster_params(a: &CpgclusterArgs) -> Result<CpgclusterParams, UsageError> {
@@ -495,14 +522,8 @@ mod tests {
             let e = cfg(args).unwrap_err();
             assert!(e.msg.contains("not implemented yet"), "{args:?}: {}", e.msg);
         }
-        for algorithm in ["takai-jones", "hmm"] {
-            let e = cfg_for(algorithm, &[]).unwrap_err();
-            assert!(
-                e.msg.contains("not implemented yet"),
-                "{algorithm}: {}",
-                e.msg
-            );
-        }
+        let e = cfg_for("hmm", &[]).unwrap_err();
+        assert!(e.msg.contains("not implemented yet"), "hmm: {}", e.msg);
     }
 
     #[test]
@@ -520,6 +541,18 @@ mod tests {
             g.provenance()
                 .contains("detect ggf min_length=200 min_gc=0.5 min_obs_exp=0.6 window=100")
         );
+        let t = cfg_for("takai-jones", &["--min-cpg", "0"]).unwrap();
+        assert_eq!(
+            t.algorithm,
+            AlgorithmParams::TakaiJones(TakaiJonesParams {
+                min_window_cpg: 0,
+                ..TakaiJonesParams::default()
+            })
+        );
+        assert!(t.provenance().contains(
+            "detect takai-jones min_length=500 min_gc=0.55 min_obs_exp=0.65 window=200 min_cpg=0"
+        ));
+        assert!(cfg_for("takai-jones", &["--window", "1"]).is_err());
         let c = cfg_for("cpgcluster", &[]).unwrap();
         assert_eq!(
             c.algorithm,

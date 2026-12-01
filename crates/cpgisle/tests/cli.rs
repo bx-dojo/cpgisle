@@ -245,7 +245,7 @@ fn usage_errors_exit_2() {
         &["ucsc", "-f", "tsv", "--bed-extra"],
         &["ucsc", "--min-gc", "2"],
         &["ggf", "--cg-score", "3"],
-        &["takai-jones"],
+        &["takai-jones", "--reevaluate"],
         &["nope"],
     ] {
         cpgisle()
@@ -515,7 +515,7 @@ fn every_algorithm_finds_the_planted_island() {
     // planted.fa has no CpGs outside the island, so CpGcluster's median
     // distance would be the island's own; it gets a genome-like sequence.
     let genome_like = genome_like_fasta();
-    for algorithm in ["ucsc", "ggf", "cpgcluster"] {
+    for algorithm in ["ucsc", "ggf", "takai-jones", "cpgcluster"] {
         let out = cpgisle()
             .args(["detect", algorithm])
             .arg(if algorithm == "cpgcluster" {
@@ -546,7 +546,7 @@ fn every_algorithm_finds_the_planted_island() {
 #[test]
 fn every_algorithm_is_identical_across_thread_counts() {
     let fa = many_contigs_fasta();
-    for algorithm in ["ggf", "cpgcluster"] {
+    for algorithm in ["ggf", "takai-jones", "cpgcluster"] {
         let run = |t: &str| {
             let out = cpgisle()
                 .args(["detect", algorithm, "-f", "tsv", "-t", t])

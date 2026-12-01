@@ -50,8 +50,8 @@ pub enum DetectAlgorithm {
     /// obs/exp > 0.6, united.
     #[command(arg_required_else_help = true)]
     Ggf(Box<GgfArgs>),
-    /// Takai & Jones 2002: length > 500 bp, GC ≥ 55%, obs/exp ≥ 0.65
-    /// (planned for M3).
+    /// Takai & Jones 2002: stepwise 200-bp window search (≥ 7 CpGs per
+    /// window), then length ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65.
     #[command(name = "takai-jones", arg_required_else_help = true)]
     TakaiJones(Box<TakaiJonesArgs>),
     /// CpGcluster (Hackenberg et al. 2006): CpGs closer than the median
@@ -141,7 +141,6 @@ macro_rules! thresholds {
 
         impl $name {
             /// The threshold values.
-            #[allow(dead_code)] // `ggf`/`takai-jones` use them from M3 on
             pub fn values(&self) -> Thresholds {
                 Thresholds {
                     min_length: self.min_length,
@@ -177,7 +176,7 @@ thresholds!(
     TakaiJonesThresholds,
     "takai-jones",
     500,
-    "greater than",
+    "at least",
     0.55,
     "at least",
     0.65,
@@ -283,6 +282,10 @@ pub struct TakaiJonesOpts {
     /// Window length in bp.
     #[arg(long, value_name = "BP", default_value_t = 200)]
     pub window: u64,
+
+    /// Minimum CpGs in a window (0 = no minimum).
+    #[arg(long, value_name = "N", default_value_t = 7)]
+    pub min_cpg: u64,
 }
 
 /// `cpgisle detect cpgcluster`.

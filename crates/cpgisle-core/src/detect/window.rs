@@ -1,11 +1,13 @@
-//! Threshold / sliding-window detection (`ggf`; `takai-jones` follows).
+//! Threshold / sliding-window detection: `ggf` and `takai-jones`.
 //!
 //! Gardiner-Garden & Frommer (J Mol Biol 196:261, 1987) define a CpG island as
 //! "a 200-bp stretch of DNA with a C+G content of 50% and an observed
 //! CpG/expected CpG in excess of 0.6" (wording as quoted by Takai & Jones,
 //! PNAS 99:3740, 2002). `ggf` formalizes this as the union of all passing
-//! windows. Spec: `docs/ALGORITHMS.md` §2. Clean-room implementation; no code
-//! from EMBOSS or other tools was consulted.
+//! windows. `takai-jones` follows the stepwise search of Takai & Jones 2002
+//! (Fig. 1: slide, jump, step back, trim, join). Spec: `docs/ALGORITHMS.md` §2.
+//! Clean-room implementation; no code from EMBOSS, the CpG Island Searcher or
+//! other tools was consulted.
 
 use crate::detect::{DetectOutput, Detector, RawIsland, islands_are_valid};
 use crate::error::CoreError;
@@ -90,6 +92,8 @@ pub struct WindowScan<'a> {
     /// Start of the next window to yield.
     next: usize,
     counts: Composition,
+    /// `counts` already describe the window at `next`.
+    first: bool,
 }
 
 impl<'a> WindowScan<'a> {
@@ -98,17 +102,26 @@ impl<'a> WindowScan<'a> {
     /// # Panics
     /// If `w < 2`.
     pub fn new(seq: &'a [u8], w: usize) -> Self {
+        Self::starting_at(seq, w, 0)
+    }
+
+    /// Scan the windows starting at `start, start + 1, …`.
+    ///
+    /// # Panics
+    /// If `w < 2`.
+    pub fn starting_at(seq: &'a [u8], w: usize, start: usize) -> Self {
         assert!(w >= 2, "window must be at least 2 bp");
-        let counts = if seq.len() >= w {
-            Composition::count(&seq[..w])
+        let counts = if start + w <= seq.len() {
+            Composition::count(&seq[start..start + w])
         } else {
             Composition::default()
         };
         Self {
             seq,
             w,
-            next: 0,
+            next: start,
             counts,
+            first: true,
         }
     }
 }
@@ -121,7 +134,7 @@ impl Iterator for WindowScan<'_> {
         if i + w > seq.len() {
             return None;
         }
-        if i > 0 {
+        if !std::mem::take(&mut self.first) {
             // Slide [i-1, i-1+w) → [i, i+w).
             let k = &mut self.counts;
             let (out, inn) = (seq[i - 1], seq[i + w - 1]);
@@ -218,33 +231,6 @@ impl GgfDetector {
         regions
     }
 
-    /// Shrink `[start, end)` by 1 bp at both ends until it passes the
-    /// criteria; `None` if it becomes too short.
-    fn trim(&self, seq: &[u8], start: u64, end: u64) -> Option<(u64, u64)> {
-        use crate::region::to_usize;
-        let (mut lo, mut hi) = (to_usize(start), to_usize(end));
-        let mut counts = Composition::count(&seq[lo..hi]);
-        loop {
-            if !self.length_ok((hi - lo) as u64) {
-                return None;
-            }
-            if self.params.criteria.passes(&counts) {
-                return Some((lo as u64, hi as u64));
-            }
-            if hi - lo < 3 {
-                return None;
-            }
-            // Remove the first and last base (and the CpGs they belong to).
-            remove_base(&mut counts, seq[lo]);
-            counts.cpg -= u64::from(seq[lo] == b'C' && seq[lo + 1] == b'G');
-            remove_base(&mut counts, seq[hi - 1]);
-            counts.cpg -= u64::from(seq[hi - 2] == b'C' && seq[hi - 1] == b'G');
-            counts.length -= 2;
-            lo += 1;
-            hi -= 1;
-        }
-    }
-
     fn length_ok(&self, len: u64) -> bool {
         self.params.length_cmp.holds(len, self.params.min_length)
     }
@@ -254,6 +240,45 @@ fn remove_base(k: &mut Composition, b: u8) {
     k.c -= u64::from(b == b'C');
     k.g -= u64::from(b == b'G');
     k.n -= u64::from(b == b'N');
+}
+
+fn add_base(k: &mut Composition, b: u8) {
+    k.c += u64::from(b == b'C');
+    k.g += u64::from(b == b'G');
+    k.n += u64::from(b == b'N');
+}
+
+/// Shrink `[start, end)` by 1 bp at both ends at once until it passes
+/// `criteria`; `None` once `long_enough` rejects its length.
+fn trim(
+    seq: &[u8],
+    criteria: &Criteria,
+    start: u64,
+    end: u64,
+    long_enough: impl Fn(u64) -> bool,
+) -> Option<(u64, u64)> {
+    use crate::region::to_usize;
+    let (mut lo, mut hi) = (to_usize(start), to_usize(end));
+    let mut counts = Composition::count(&seq[lo..hi]);
+    loop {
+        if !long_enough((hi - lo) as u64) {
+            return None;
+        }
+        if criteria.passes(&counts) {
+            return Some((lo as u64, hi as u64));
+        }
+        if hi - lo < 3 {
+            return None;
+        }
+        // Remove the first and last base (and the CpGs they belong to).
+        remove_base(&mut counts, seq[lo]);
+        counts.cpg -= u64::from(seq[lo] == b'C' && seq[lo + 1] == b'G');
+        remove_base(&mut counts, seq[hi - 1]);
+        counts.cpg -= u64::from(seq[hi - 2] == b'C' && seq[hi - 1] == b'G');
+        counts.length -= 2;
+        lo += 1;
+        hi -= 1;
+    }
 }
 
 impl Detector for GgfDetector {
@@ -268,11 +293,188 @@ impl Detector for GgfDetector {
             .into_iter()
             .filter_map(|(s, e)| {
                 if self.params.reevaluate {
-                    self.trim(seq, s, e)
+                    trim(seq, &self.params.criteria, s, e, |l| self.length_ok(l))
                 } else {
                     self.length_ok(e - s).then_some((s, e))
                 }
             })
+            .map(|(start, end)| RawIsland {
+                start,
+                end,
+                score: None,
+                p_value: None,
+            })
+            .collect();
+        debug_assert!(islands_are_valid(&islands, seq.len() as u64));
+        Ok(DetectOutput {
+            islands,
+            track: None,
+        })
+    }
+}
+
+/// Parameters of `takai-jones`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TakaiJonesParams {
+    /// Window length (bp); also the jump length.
+    pub window: u64,
+    /// Minimum island length (bp), compared with `length_cmp`.
+    pub min_length: u64,
+    /// Comparison for the length.
+    pub length_cmp: Comparison,
+    /// Window and island criteria (GC and obs/exp).
+    pub criteria: Criteria,
+    /// Minimum CpGs in a passing window (windows only, not whole islands).
+    pub min_window_cpg: u64,
+    /// Islands separated by fewer bp than this are joined if the result passes.
+    pub join_gap: u64,
+}
+
+impl Default for TakaiJonesParams {
+    /// Takai & Jones 2002: ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65, ≥ 7 CpGs per
+    /// 200-bp window, joining gap < 100 bp.
+    fn default() -> Self {
+        Self {
+            window: 200,
+            min_length: 500,
+            length_cmp: Comparison::AtLeast,
+            criteria: Criteria {
+                min_gc: 0.55,
+                gc_cmp: Comparison::AtLeast,
+                min_obs_exp: 0.65,
+                obs_exp_cmp: Comparison::AtLeast,
+                formula: ObsExpFormula::Ggf,
+            },
+            min_window_cpg: 7,
+            join_gap: 100,
+        }
+    }
+}
+
+/// The `takai-jones` detector (ALGORITHMS §2, procedure `takai-jones`).
+#[derive(Debug, Clone)]
+pub struct TakaiJonesDetector {
+    params: TakaiJonesParams,
+}
+
+impl TakaiJonesDetector {
+    /// Create a detector after validating `params`.
+    ///
+    /// # Errors
+    /// If the window is shorter than 2 bp or a threshold is out of range.
+    pub fn new(params: TakaiJonesParams) -> Result<Self, CoreError> {
+        if params.window < 2 {
+            return Err(CoreError::InvalidParameter(format!(
+                "window must be at least 2 bp, got {}",
+                params.window
+            )));
+        }
+        params.criteria.validate()?;
+        Ok(Self { params })
+    }
+
+    /// The detector's parameters.
+    pub fn params(&self) -> &TakaiJonesParams {
+        &self.params
+    }
+
+    fn window_passes(&self, k: &Composition) -> bool {
+        k.cpg >= self.params.min_window_cpg && self.params.criteria.passes(k)
+    }
+
+    /// Steps 1–5: islands before joining, sorted and non-overlapping.
+    pub fn candidates(&self, seq: &[u8]) -> Vec<(u64, u64)> {
+        let w = crate::region::to_usize(self.params.window);
+        let len = seq.len();
+        let mut out = Vec::new();
+        let mut from = 0;
+        while from + w <= len {
+            // (A) Slide 1 bp at a time until a window passes.
+            let Some((start, _)) =
+                WindowScan::starting_at(seq, w, from).find(|(_, k)| self.window_passes(k))
+            else {
+                break;
+            };
+            // (B–D) Jump by the window length while the next window passes.
+            let mut last = start;
+            while last + 2 * w <= len
+                && self.window_passes(&Composition::count(&seq[last + w..last + 2 * w]))
+            {
+                last += w;
+            }
+            // (E) Shift the following window back toward 5' until it passes.
+            let end = self.step_back(seq, last, (last + w).min(len - w), w) + w;
+            // (G, H) Evaluate the whole island; trim both ends until it passes.
+            out.extend(trim(
+                seq,
+                &self.params.criteria,
+                start as u64,
+                end as u64,
+                |l| l >= w as u64,
+            ));
+            from = end;
+        }
+        out
+    }
+
+    /// Largest window start in `[lowest, from]` that passes, scanning down
+    /// from `from`; the window at `lowest` passes.
+    fn step_back(&self, seq: &[u8], lowest: usize, from: usize, w: usize) -> usize {
+        let mut i = from;
+        let mut k = Composition::count(&seq[i..i + w]);
+        while i > lowest && !self.window_passes(&k) {
+            // Slide [i, i+w) → [i-1, i-1+w).
+            let (out, inn) = (seq[i + w - 1], seq[i - 1]);
+            remove_base(&mut k, out);
+            k.cpg -= u64::from(seq[i + w - 2] == b'C' && out == b'G');
+            add_base(&mut k, inn);
+            k.cpg += u64::from(inn == b'C' && seq[i] == b'G');
+            i -= 1;
+        }
+        i
+    }
+
+    /// Step 6: join islands separated by `< join_gap` bp when the joined
+    /// region passes the criteria.
+    fn join(&self, seq: &[u8], islands: Vec<(u64, u64)>) -> Vec<(u64, u64)> {
+        use crate::region::to_usize;
+        let mut out: Vec<((u64, u64), Composition)> = Vec::with_capacity(islands.len());
+        for (s, e) in islands {
+            let own = Composition::count(&seq[to_usize(s)..to_usize(e)]);
+            if let Some(((_, last_end), last)) = out.last_mut()
+                && s - *last_end < self.params.join_gap
+            {
+                let (a, b) = (to_usize(*last_end), to_usize(s));
+                let mut joined = *last;
+                joined.merge(&Composition::count(&seq[a..b]));
+                joined.merge(&own);
+                // CpGs spanning the two junctions.
+                joined.cpg += u64::from(a > 0 && seq[a - 1] == b'C' && seq[a] == b'G');
+                joined.cpg += u64::from(b > a && seq[b - 1] == b'C' && seq[b] == b'G');
+                if self.params.criteria.passes(&joined) {
+                    *last_end = e;
+                    *last = joined;
+                    continue;
+                }
+            }
+            out.push(((s, e), own));
+        }
+        out.into_iter().map(|(r, _)| r).collect()
+    }
+}
+
+impl Detector for TakaiJonesDetector {
+    fn name(&self) -> &'static str {
+        "takai-jones"
+    }
+
+    fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError> {
+        let seq = view.seq;
+        let p = &self.params;
+        let islands: Vec<RawIsland> = self
+            .join(seq, self.candidates(seq))
+            .into_iter()
+            .filter(|&(s, e)| p.length_cmp.holds(e - s, p.min_length))
             .map(|(start, end)| RawIsland {
                 start,
                 end,
@@ -410,6 +612,122 @@ mod tests {
         out
     }
 
+    fn tj(window: u64, min_window_cpg: u64, join_gap: u64, min_length: u64) -> TakaiJonesDetector {
+        TakaiJonesDetector::new(TakaiJonesParams {
+            window,
+            min_length,
+            min_window_cpg,
+            join_gap,
+            ..TakaiJonesParams::default()
+        })
+        .unwrap()
+    }
+
+    fn detect_tj(d: &TakaiJonesDetector, seq: &[u8]) -> Vec<(u64, u64)> {
+        d.detect(&ContigView::whole("t", seq))
+            .unwrap()
+            .islands
+            .iter()
+            .map(|i| (i.start, i.end))
+            .collect()
+    }
+
+    #[test]
+    fn takai_jones_steps_by_hand() {
+        // 10 A, CCCCCCCCCG, 10 A; window 10, GC >= 0.55, O/E >= 0.65.
+        let seq = b"AAAAAAAAAACCCCCCCCCGAAAAAAAAAA";
+        // (A) First passing window: [10, 20) (C=9, G=1, CpG=1, O/E 1.11).
+        // (B–D) [20, 30) is all A → no jump.
+        // (E) Step back from 20: [14, 24) = CCCCCG + 4 A has GC 0.6 and passes;
+        //     [15, 25) has GC 0.5 → island [10, 24).
+        // (G) Whole island: GC 10/14, O/E 14/9 → passes, no trim.
+        assert_eq!(tj(10, 1, 0, 10).candidates(seq), vec![(10, 24)]);
+        assert_eq!(detect_tj(&tj(10, 1, 0, 10), seq), vec![(10, 24)]);
+        // Length filter is >= by default.
+        assert_eq!(detect_tj(&tj(10, 1, 0, 14), seq), vec![(10, 24)]);
+        assert_eq!(detect_tj(&tj(10, 1, 0, 15), seq), vec![]);
+        // One CpG is a "mathematical CpG island": rejected with 2 required.
+        assert_eq!(detect_tj(&tj(10, 2, 0, 10), seq), vec![]);
+    }
+
+    #[test]
+    fn takai_jones_joins_close_islands_that_still_pass() {
+        let block = b"CG".repeat(10);
+        let join = |gap: &[u8], join_gap: u64| {
+            let seq = [&block[..], gap, &block[..]].concat();
+            let second = (20 + gap.len()) as u64;
+            tj(10, 1, join_gap, 1).join(&seq, vec![(0, 20), (second, second + 20)])
+        };
+        // Gap of 3 bp: joined only if 3 < join_gap.
+        assert_eq!(join(b"AAA", 3), vec![(0, 20), (23, 43)]);
+        assert_eq!(join(b"AAA", 4), vec![(0, 43)]);
+        // Gap of 50 A: the joined region has GC 40/90 < 0.55 → kept apart.
+        assert_eq!(join(&[b'A'; 50], 100), vec![(0, 20), (70, 90)]);
+    }
+
+    #[test]
+    fn takai_jones_defaults_find_a_planted_island() {
+        let mut seq = b"AT".repeat(500);
+        seq.extend(b"CGCA".repeat(200));
+        seq.extend(b"AT".repeat(500));
+        let d = TakaiJonesDetector::new(TakaiJonesParams::default()).unwrap();
+        let got = detect_tj(&d, &seq);
+        assert_eq!(got.len(), 1, "{got:?}");
+        let (s, e) = got[0];
+        assert!(s <= 1000 && e >= 1800 && e - s <= 1000, "{s}-{e}");
+    }
+
+    /// ALGORITHMS §2 procedure `takai-jones`, recounting every window.
+    #[allow(clippy::many_single_char_names)] // mirrors the spec's notation
+    fn brute_tj(seq: &[u8], p: &TakaiJonesParams) -> Vec<(u64, u64)> {
+        let w = p.window as usize;
+        let n = seq.len();
+        let count = |a: usize, b: usize| Composition::count(&seq[a..b]);
+        let win = |i: usize| {
+            let k = count(i, i + w);
+            k.cpg >= p.min_window_cpg && p.criteria.passes(&k)
+        };
+        let mut cands = Vec::new();
+        let mut from = 0;
+        while from + w <= n {
+            let Some(s) = (from..=n - w).find(|&i| win(i)) else {
+                break;
+            };
+            let mut e = s;
+            while e + 2 * w <= n && win(e + w) {
+                e += w;
+            }
+            let j = (e..=(e + w).min(n - w)).rev().find(|&j| win(j)).unwrap();
+            let (mut lo, mut hi) = (s, j + w);
+            while hi - lo >= w {
+                if p.criteria.passes(&count(lo, hi)) {
+                    cands.push((lo, hi));
+                    break;
+                }
+                lo += 1;
+                hi -= 1;
+            }
+            from = j + w;
+        }
+        let mut joined: Vec<(usize, usize)> = Vec::new();
+        for (s, e) in cands {
+            match joined.last_mut() {
+                Some(last)
+                    if ((s - last.1) as u64) < p.join_gap
+                        && p.criteria.passes(&count(last.0, e)) =>
+                {
+                    last.1 = e;
+                }
+                _ => joined.push((s, e)),
+            }
+        }
+        joined
+            .into_iter()
+            .map(|(s, e)| (s as u64, e as u64))
+            .filter(|&(s, e)| p.length_cmp.holds(e - s, p.min_length))
+            .collect()
+    }
+
     proptest! {
         #[test]
         fn union_matches_brute_force(
@@ -442,6 +760,29 @@ mod tests {
                 prop_assert!(d.params.criteria.passes(&k));
                 prop_assert!(d.length_ok(e - s));
                 prop_assert!(unions.iter().any(|&(us, ue)| us <= s && e <= ue));
+            }
+        }
+        #[test]
+        fn takai_jones_matches_brute_force(
+            seq in proptest::collection::vec(prop_oneof![
+                3 => Just(b'A'), 3 => Just(b'T'), 4 => Just(b'C'), 4 => Just(b'G'), 1 => Just(b'N')
+            ], 0..400),
+            w in 2u64..40,
+            min_gc in 0.3f64..0.7,
+            min_oe in 0.0f64..1.2,
+            min_cpg in 0u64..5,
+            join_gap in 0u64..40,
+            min_length in 0u64..120,
+        ) {
+            let mut d = tj(w, min_cpg, join_gap, min_length);
+            d.params.criteria.min_gc = min_gc;
+            d.params.criteria.min_obs_exp = min_oe;
+            let got = detect_tj(&d, &seq);
+            prop_assert_eq!(&got, &brute_tj(&seq, &d.params));
+            for &(s, e) in &got {
+                let k = Composition::count(&seq[s as usize..e as usize]);
+                prop_assert!(d.params.criteria.passes(&k));
+                prop_assert!(e - s >= min_length.max(w));
             }
         }
     }
