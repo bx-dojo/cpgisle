@@ -441,9 +441,11 @@ impl TakaiJonesDetector {
         let mut out: Vec<((u64, u64), Composition)> = Vec::with_capacity(islands.len());
         for (s, e) in islands {
             let own = Composition::count(&seq[to_usize(s)..to_usize(e)]);
-            if let Some(((_, last_end), last)) = out.last_mut()
-                && s - *last_end < self.params.join_gap
-            {
+            // (let-chains need Rust 1.88; MSRV is 1.85)
+            let close = out
+                .last_mut()
+                .filter(|((_, last_end), _)| s - *last_end < self.params.join_gap);
+            if let Some(((_, last_end), last)) = close {
                 let (a, b) = (to_usize(*last_end), to_usize(s));
                 let mut joined = *last;
                 joined.merge(&Composition::count(&seq[a..b]));
