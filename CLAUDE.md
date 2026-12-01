@@ -51,6 +51,8 @@ cargo run --release -- detect ucsc tests/data/planted.fa -f tsv
 scripts/make_fixtures.py                     # regenerate tests/data fixtures (deterministic)
 scripts/fetch_validation_data.sh [genome]    # needs network; data → validation/ (gitignored)
 scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, or whole hg38)
+scripts/validate_cpgcluster.sh [CHROM...]    # M3: cpgcluster vs CpGcluster.pl (perl, git)
+EMBOSS_BIN=… scripts/validate_window.sh [CHROM]  # M3: ggf/takai-jones vs EMBOSS, marceelrf/cpg
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 ```
 

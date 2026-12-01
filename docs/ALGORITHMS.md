@@ -91,7 +91,7 @@ Window `[i, i+W)`, step 1. Maintain `C`, `G`, `CpG` in O(1) per step: when slidi
 remove base `s[i]` (and a CpG at `i` if `s[i..i+2]=CG`), add base `s[i+W]` (and a
 CpG at `i+W-1` if `s[i+W-1..i+W+1]=CG`). Unit-test against brute-force recount.
 
-### Procedure `union` (`ggf`; EMBOSS-like)
+### Procedure `union` (`ggf`)
 1. Mark every window that passes `GC ⋈ min_gc` and `O/E ⋈ min_oe`.
 2. Union overlapping/adjacent passing windows into regions.
 3. Keep regions with `L ⋈ min_length`. Islands are *not* re-evaluated as a whole
@@ -139,8 +139,13 @@ and `--min-cpg` for `takai-jones`); the comparisons are fixed per algorithm, as
 published. The 100-bp joining gap is fixed.
 
 ### Validation (M3)
-Black-box comparison against EMBOSS `newcpgreport` (with matching parameters) and
-`marceelrf/cpg` (`--criteria takai`) on fixtures and chr21.
+Both procedures are property-tested against brute-force implementations of the
+steps above. Black-box comparison on hg38 chr21 with EMBOSS `newcpgreport` and
+marceelrf/cpg (`scripts/validate_window.sh`, `docs/validation/window_m3.md`):
+neither implements these procedures (EMBOSS averages over 10 windows; marceelrf
+seeds with `min_length` windows and has no stepwise search), so the report gives
+overlap: 99.8% of EMBOSS islands lie in `ggf` islands; 99.7% of `takai-jones`
+islands overlap marceelrf `takai` islands.
 
 ---
 

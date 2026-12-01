@@ -26,7 +26,7 @@ for c in "${chroms[@]}"; do
     dir="$WORK/oracle_$c"
     if [ ! -s "$dir/${c}_p50_CpGcluster.txt" ]; then
         mkdir -p "$dir"
-        gzip -dc "$DATA/$c.fa.gz" | tr 'acgtn' 'ACGTN' > "$dir/$c.fa"
+        gzip -dc "$DATA/$c.fa.gz" | awk '/^>/ { print; next } { print toupper($0) }' > "$dir/$c.fa"
         (cd "$WORK" && perl "$TOOL/CpGcluster.pl" "$dir" 50 1E-5 > "$dir/run.log" 2>&1)
     fi
     pairs+=("$c=$dir/${c}_p50_CpGcluster.txt")
