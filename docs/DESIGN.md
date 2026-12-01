@@ -460,7 +460,7 @@ lists only the options that apply.
 |---|---|---|
 | `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
 | `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `≥` GC, `>` O/E |
-| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `>` length, `≥` GC, `≥` O/E |
+| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65, ≥ 7 CpGs per window | `≥` length, `≥` GC, `≥` O/E |
 | `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
 | `hmm` | two-state HMM (M7) | — |
 
@@ -475,7 +475,7 @@ Algorithm             (only the selected algorithm's options)
   ucsc:        --cg-score <INT> [17]  --non-cg-score <INT> [-1]
                --min-score <INT> [0]  --segment-mode <rt|reset> [rt]
   ggf:         --window <BP> [200]  --reevaluate
-  takai-jones: --window <BP> [200]
+  takai-jones: --window <BP> [200]  --min-cpg <N> [7]  (CpGs per window)
   cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
                --stats-scope <contig|genome> [contig]
   hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]

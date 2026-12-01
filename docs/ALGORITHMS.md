@@ -101,24 +101,32 @@ CpG at `i+W-1` if `s[i+W-1..i+W+1]=CG`). Unit-test against brute-force recount.
 (`⋈` is `>` or `≥` per algorithm, see the table below.)
 
 ### Procedure `takai-jones`
-Procedure as described in Takai & Jones 2002 **[VERIFY every step and constant]**:
-1. Place a 200-bp window at the sequence start.
-2. Slide 1 bp at a time until the window meets the criteria.
-3. Jump the window by its length (200 bp) repeatedly while the new window meets
-   the criteria.
-4. When it fails, slide back 1 bp at a time until it meets the criteria; the island
-   spans from the first passing window to the end of this window.
-5. Evaluate the whole island; while it fails, trim 1 bp from both ends.
-6. Continue the scan after the island end.
-7. Merge islands separated by < 100 bp; re-evaluate the merged island
-   (keep merge only if it passes).
-8. Keep islands with `L ≥ 500`.
+Takai & Jones 2002, Methods and Fig. 1 legend (steps A–J; the legend has no F),
+verified §7. A *window* passes when GC `≥ min_gc`, O/E `≥ min_obs_exp` **and** it
+holds at least `--min-cpg` CpGs (default 7: "we added one more condition: that
+there are at least seven CpGs in these 200 bp"). A *region* passes on GC and O/E
+alone. `W` = window length (200).
+1. (A) From the scan position, slide a `W`-bp window 1 bp at a time until it passes
+   (none → done). Its start `s` is the island start.
+2. (B–D) Jump the window by `W` while the next window passes. Let `e` be the
+   start of the last passing window.
+3. (E) Take the window after it, `[e+W, e+2W)`, clipped to the sequence end as
+   `[min(e+W, len−W), …)`, and shift it 1 bp toward 5′ until it passes (at worst
+   back to `e`). With `j` its start, the island is `[s, j+W)`.
+4. (G, H) Evaluate the whole island; while it fails, trim 1 bp from **both** ends
+   at once. Drop it if it gets shorter than `W`.
+5. Resume step 1 at `j+W` (the untrimmed end) — *cpgisle choice, not stated*.
+6. (I, J) Left to right, join an island to the previous one when the gap
+   between them is `< 100` bp ("separated by less than 100 bp") and the joined
+   region passes ("recalculated to remain within the criteria"); otherwise keep
+   them apart — *cpgisle reading of J*. Joined islands can join further.
+7. Keep islands with length `≥ min_length` (500).
 
 ### Defaults
 | algorithm | W | min_length | min_gc | min_oe | comparisons | mode |
 |---|---|---|---|---|---|---|
 | `ggf` | 200 | 200 | 0.50 | 0.60 | `≥` length, `≥` gc, `>` o/e | union |
-| `takai-jones` | 200 | 500 | 0.55 | 0.65 | `>` length, `≥` gc, `≥` o/e | takai-jones |
+| `takai-jones` | 200 | 500 | 0.55 | 0.65 | `≥` length, `≥` gc, `≥` o/e, `≥` 7 CpGs per window | takai-jones |
 
 Sources (§7): Takai & Jones 2002 abstract — "Regions of DNA of greater than
 500 bp with a G+C equal to or greater than 55% and observed CpG/expected CpG of
@@ -126,8 +134,9 @@ Sources (§7): Takai & Jones 2002 abstract — "Regions of DNA of greater than
 200-bp stretch of DNA with a C+G content of 50% and an observed CpG/expected
 CpG in excess of 0.6" (the 1987 full text is not openly accessible).
 
-Every value is an option (`--min-length`, `--min-gc`, `--min-obs-exp`, `--window`);
-the comparisons are fixed per algorithm, as published.
+Every value is an option (`--min-length`, `--min-gc`, `--min-obs-exp`, `--window`,
+and `--min-cpg` for `takai-jones`); the comparisons are fixed per algorithm, as
+published. The 100-bp joining gap is fixed.
 
 ### Validation (M3)
 Black-box comparison against EMBOSS `newcpgreport` (with matching parameters) and
@@ -278,7 +287,8 @@ coordinates instead.
 | UCSC GC comparison (≥ vs >) | **resolved** 2026-11-30 | Effectively `>`: all 9 genome-wide segments with GC exactly 50% are absent from both tables (contradicts the track text "50% or greater"). |
 | UCSC obs/exp precision | **resolved** 2026-11-30 | UCSC uses single precision, `cpg / ((c·g)/length)`, for both the filter (3 islands at exact ratio 0.6 kept) and the published column. cpgisle deliberately uses the exact ratio instead (decision 2026-11-30). Whole-genome effect: those 3 islands are not reported; `obsExp` differs at the 2nd decimal on 27 of 85,623 rows. All other islands match exactly (`docs/validation/ucsc_m1.md`). |
 | `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`. cpgisle writes the true count and the exact `obsExp` (no emulation of UCSC artefacts). Verified on all 3015 chr21/chr22 rows. |
-| Takai–Jones procedure steps/constants | open | Thresholds resolved from the abstract (`>` 500 bp, `≥` 55% GC, `≥` 0.65 O/E). The search procedure needs the Methods section, which is not retrievable from here (PMC behind a browser check, PNAS 403, PMC XML not licensed); asked the user. |
+| Takai–Jones procedure steps/constants | **resolved** 2026-12-01 | Methods + Fig. 1 legend read on PMC (PMC122594): steps A–J as in §2 (legend has no step F); extra window condition "at least seven CpGs in these 200 bp" (`--min-cpg`, default 7, decision 2026-12-01); joining gap "less than 100 bp". Not stated, so cpgisle choices: scan resumes at the untrimmed island end; trimming stops below `W` bp; a joined island that fails the criteria is not joined. O/E is not defined in the paper → the GGF formula (DESIGN §5). |
+| Takai–Jones length comparison | **resolved** 2026-12-01 | `≥ 500`: the Results text says "≥ 500 bp"; the Abstract's "greater than 500 bp" is prose (decision 2026-12-01). GC `≥ 55%` and O/E `≥ 0.65` are the same in both. |
 | `ggf` comparison operators | **resolved** 2026-11-30 | `≥` 200 bp ("a 200-bp stretch"), `≥` 50% GC ("a C+G content of 50%"), `>` 0.6 O/E ("in excess of 0.6") — wording as quoted in the Takai & Jones 2002 abstract; the 1987 full text is subscription-only. |
 | CpGcluster distance definition | **resolved** 2026-11-30 | Hackenberg et al. 2006, eq. 2: `d_i = x_{i+1} − x_i − 1` with `x` the positions of the C's (CGCG → 1). |
 | CpGcluster threshold and cluster rule | **resolved** 2026-11-30 | `d_t` = median of the distances "in the chromosome sequence" (per chromosome → default `--stats-scope contig`); the cluster rule is `d_i ≤ d_t` (decision 2026-12-01). The paper is ambiguous at the tie: a cluster grows "while the distances are below `d_t`" but ends "when a distance exceeding `d_t` is found"; `d_i = d_t` is neither. The authors' `CpGcluster.pl` includes the tie, and with `≤` all 5657 chr21/chr22 clusters match it exactly (with `<`: 2787/3056 on chr21, as integer medians make ties frequent). The oracle also confirms per-chromosome statistics (each FASTA file is processed independently). Clusters start and end with a CpG. No length/GC/O/E filter. |
