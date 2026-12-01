@@ -2,8 +2,8 @@
 //! p-value.
 //!
 //! Hackenberg et al., "CpGcluster: a distance-based algorithm for CpG-island
-//! detection", BMC Bioinformatics 7:446 (2006). Neighbouring CpGs closer than
-//! the median CpG distance (`d_i < d_t`) form clusters; a cluster with `N`
+//! detection", BMC Bioinformatics 7:446 (2006). Neighbouring CpGs no farther
+//! apart than the median CpG distance (`d_i ≤ d_t`) form clusters; a cluster with `N`
 //! CpGs over `L` bp is kept if the probability of `N − 1` further CpGs among
 //! `L − 2N` independent non-CpG dinucleotides (lower tail of the negative
 //! binomial) is below the cut-off. Spec and verification: `docs/ALGORITHMS.md`
@@ -128,7 +128,7 @@ impl CpgclusterDetector {
             if let Some(p) = prev {
                 #[allow(clippy::cast_precision_loss)] // distances are far below 2^52
                 let d = (i - p - 1) as f64;
-                if d < bg.threshold {
+                if d <= bg.threshold {
                     open = Some(match open {
                         Some((first, _, n)) => (first, i, n + 1),
                         None => (p, i, 2),
@@ -290,7 +290,7 @@ mod tests {
         let mut j = 0;
         while j < xs.len() {
             let mut k = j;
-            while k + 1 < xs.len() && ((xs[k + 1] - xs[k] - 1) as f64) < threshold {
+            while k + 1 < xs.len() && ((xs[k + 1] - xs[k] - 1) as f64) <= threshold {
                 k += 1;
             }
             if k > j {
@@ -319,7 +319,7 @@ mod tests {
     }
 
     #[test]
-    fn threshold_is_strict() {
+    fn threshold_is_inclusive() {
         // CpGs at 0 and 3: distance 2.
         let seq = b"CGACGA";
         let d = CpgclusterDetector::new(CpgclusterParams::default()).unwrap();
@@ -327,19 +327,22 @@ mod tests {
             threshold: t,
             cpg_probability: 0.1,
         };
-        assert_eq!(d.clusters(seq, bg(2.0)), vec![]);
-        assert_eq!(d.clusters(seq, bg(2.5)).len(), 1);
+        assert_eq!(d.clusters(seq, bg(1.5)), vec![]);
+        assert_eq!(d.clusters(seq, bg(2.0)).len(), 1);
     }
 
     #[test]
     fn contig_scope_finds_a_dense_cluster() {
+        // Background: one CpG every 20–79 bp (irregular, so distances vary).
+        let mut state = 0x2545_F491_4F6C_DD1D_u64;
         let mut seq = Vec::new();
-        for i in 0..3000 {
-            seq.extend(if i % 7 == 0 {
-                &b"ACGTTA"[..]
-            } else {
-                &b"ATTGCA"[..]
-            });
+        while seq.len() < 18_000 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let gap = 20 + (state % 60) as usize;
+            seq.extend(b"ATTGCA".iter().cycle().take(gap));
+            seq.extend(b"CG");
         }
         let mid = seq.len() / 2;
         seq.splice(mid..mid, b"CGGCGACGCG".repeat(20));

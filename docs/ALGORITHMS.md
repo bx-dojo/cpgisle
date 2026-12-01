@@ -151,8 +151,9 @@ clustering step.
    even-sized list is the mean of the two middle values). Scope (`--stats-scope`):
    `contig` (default, as in the paper: "the chromosome sequence") or `genome`
    (pre-pass over all inputs, DESIGN §8.3, using `DistanceHistogram`).
-4. Clusters = maximal runs of consecutive CpGs with every `d_i < d_t` (strict:
-   "while the distances are below `d_t`"); hence ≥ 2 CpGs. Region =
+4. Clusters = maximal runs of consecutive CpGs with every `d_i ≤ d_t`
+   (inclusive: a cluster ends "when a distance exceeding `d_t` is found"; see §7
+   for the tie `d_i = d_t`); hence ≥ 2 CpGs. Region =
    `[x_first, x_last + 2)` — starts and ends with a CpG.
 5. p-value (eqs. 3–6): `N` = CpGs in the cluster, `L` = its length,
    `n_f = L − 2N` failures, `N − 1` successes (the first CpG is given),
@@ -168,9 +169,11 @@ clustering step.
 fixed beforehand (computed over the whole contig or genome). Implement in M6.
 
 ### Validation (M3)
-CpGislandDB (bioinfo2.ugr.es/CpGislandDB) publishes CpGcluster predictions for
-hg38 → compare with reciprocal overlap; investigate differences to settle the
-[VERIFY] items.
+Black-box comparison with the authors' `CpGcluster.pl` 2.0
+(github.com/bioinfoUGR/cpgcluster; median, p-value 1e-5) on hg38 chr21 + chr22:
+`scripts/validate_cpgcluster.sh`. Result: all 5657 clusters identical
+(coordinates and CpG counts), p-values equal within the oracle's 3-digit rounding
+(`docs/validation/cpgcluster_m3.md`).
 
 ---
 
@@ -278,6 +281,6 @@ coordinates instead.
 | Takai–Jones procedure steps/constants | open | Thresholds resolved from the abstract (`>` 500 bp, `≥` 55% GC, `≥` 0.65 O/E). The search procedure needs the Methods section, which is not retrievable from here (PMC behind a browser check, PNAS 403, PMC XML not licensed); asked the user. |
 | `ggf` comparison operators | **resolved** 2026-11-30 | `≥` 200 bp ("a 200-bp stretch"), `≥` 50% GC ("a C+G content of 50%"), `>` 0.6 O/E ("in excess of 0.6") — wording as quoted in the Takai & Jones 2002 abstract; the 1987 full text is subscription-only. |
 | CpGcluster distance definition | **resolved** 2026-11-30 | Hackenberg et al. 2006, eq. 2: `d_i = x_{i+1} − x_i − 1` with `x` the positions of the C's (CGCG → 1). |
-| CpGcluster threshold and cluster rule | **resolved** 2026-11-30 | `d_t` = median of the distances "in the chromosome sequence" (per chromosome → default `--stats-scope contig`); a cluster grows "while the distances are below `d_t`" (strict `<`). Clusters start and end with a CpG. No length/GC/O/E filter. |
-| CpGcluster p-value parameterization | **resolved** 2026-11-30 | Negative binomial, N−1 successes (first CpG is given), `n_f = L − 2N` failures (eq. 4), `p = N_s / n_is` with `n_is` the independent dinucleotides of the sequence (CpGs included, the forced non-CpG after each CpG excluded; eq. 5); p-value = lower-tail CDF at `n_f` (eq. 6); cut-off 1e-5. Eq. 3 as printed has `C(n_f − (N+1) − 1, (N−1) − 1)`, a typo for the standard `C(n_f + (N−1) − 1, (N−1) − 1)` that the text describes. Median of an even-sized list and the treatment of `N` in `n_is` are not stated: cpgisle uses the mean of the two middle values and excludes dinucleotides containing `N` — checked against CpGislandDB. |
+| CpGcluster threshold and cluster rule | **resolved** 2026-11-30 | `d_t` = median of the distances "in the chromosome sequence" (per chromosome → default `--stats-scope contig`); the cluster rule is `d_i ≤ d_t` (decision 2026-12-01). The paper is ambiguous at the tie: a cluster grows "while the distances are below `d_t`" but ends "when a distance exceeding `d_t` is found"; `d_i = d_t` is neither. The authors' `CpGcluster.pl` includes the tie, and with `≤` all 5657 chr21/chr22 clusters match it exactly (with `<`: 2787/3056 on chr21, as integer medians make ties frequent). The oracle also confirms per-chromosome statistics (each FASTA file is processed independently). Clusters start and end with a CpG. No length/GC/O/E filter. |
+| CpGcluster p-value parameterization | **resolved** 2026-11-30 | Negative binomial, N−1 successes (first CpG is given), `n_f = L − 2N` failures (eq. 4), `p = N_s / n_is` with `n_is` the independent dinucleotides of the sequence (CpGs included, the forced non-CpG after each CpG excluded; eq. 5); p-value = lower-tail CDF at `n_f` (eq. 6); cut-off 1e-5. Eq. 3 as printed has `C(n_f − (N+1) − 1, (N−1) − 1)`, a typo for the standard `C(n_f + (N−1) − 1, (N−1) − 1)` that the text describes. Median of an even-sized list and the treatment of `N` in `n_is` are not stated: cpgisle uses the mean of the two middle values and excludes dinucleotides containing `N`. Checked against `CpGcluster.pl` on chr21/chr22: all p-values agree within its 3-significant-digit output (max relative difference 5e-3). |
 | Durbin transition tables | open | |
