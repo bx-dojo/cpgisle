@@ -435,6 +435,22 @@ output path, so output stays byte-identical across them (invariant 6).
 
 ---
 
+### 10.9 `stats` table (`cpgisle stats`; decided 2026-12-01)
+```
+## <provenance>
+#chrom length acgt n c g cpg gc_fraction cpg_fraction obs_exp cpg_median_distance
+chr21  46709983 40088619 6621364 8185244 8226381 462299 0.4094 0.0115 0.2752 35
+…
+#total <same columns over all selected contigs>
+```
+One row per selected contig, in input order, then a `#total` comment line.
+`acgt = length − n`; `gc_fraction`, `cpg_fraction` and `obs_exp` are computed
+over the ACGT bases (unlike island statistics, which include N in the length),
+so assembly gaps do not dilute them. `cpg_median_distance` is the median
+distance between neighbouring CpGs (CpGcluster's default threshold, ALGORITHMS
+§3). Fractions have 4 decimals; a whole-number median has none. Undefined
+values (no ACGT bases, fewer than two CpGs) are `.`.
+
 ## 11. CLI
 
 ```
@@ -442,7 +458,8 @@ cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional ann
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
                                          # (stats need --genome; clipping needs sizes)
-cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table
+cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table (§10.9)
+                 Statistics/Sequence options as `detect`; -o <PATH|->, --no-header, -t <N>
 cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/TSV
                  --window <BP> --step <BP> --metric <gc,obs-exp,cpg-density,cpg-count>
 cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)

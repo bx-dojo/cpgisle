@@ -5,6 +5,7 @@
 
 pub mod bed;
 mod fmt;
+pub mod stats;
 pub mod tsv;
 pub mod ucsc;
 

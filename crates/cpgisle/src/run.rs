@@ -1,4 +1,4 @@
-//! `detect` runner (DESIGN §8.1):
+//! `detect` and `stats` runners. `detect` (DESIGN §8.1):
 //!
 //! ```text
 //! reader thread ──(bounded channel)──▶ rayon workers ──▶ collector (this thread)
@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, anyhow};
@@ -23,8 +23,9 @@ use cpgisle_core::detect::Detector;
 use cpgisle_core::pipeline::{ContigResult, PipelineOptions, process_contig};
 use cpgisle_core::region::IdAssigner;
 use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
-use cpgisle_core::stats::{ContigStats, GenomeStats};
-use cpgisle_io::input::{FastaReader, RawContig};
+use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
+use cpgisle_io::input::{FastaReader, InputFormat, RawContig};
+use cpgisle_io::output::stats::StatsWriter;
 use cpgisle_io::output::{FeatureWriter, new_writer};
 use crossbeam_channel::{Receiver, Sender};
 use indicatif::ProgressBar;
@@ -32,7 +33,7 @@ use rayon::iter::{ParallelBridge, ParallelIterator};
 use regex::Regex;
 use tracing::{debug, info, warn};
 
-use crate::config::{ContigSelection, RunConfig};
+use crate::config::{ContigSelection, RunConfig, StatsConfig};
 use crate::progress;
 
 /// Run `detect` with a validated configuration.
@@ -45,14 +46,14 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         formula: cfg.formula,
     };
     let selection = Selection::resolve(&cfg.selection)?;
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(cfg.threads)
-        .thread_name(|i| format!("cpgisle-worker-{i}"))
-        .build()
-        .context("starting worker threads")?;
-    debug!("{} worker threads", pool.current_num_threads());
+    let pool = worker_pool(cfg.threads)?;
     if detector.needs_genome_stats() {
-        let stats = genome_stats(cfg, &selection, &pool)?;
+        let src = Inputs {
+            paths: &cfg.inputs,
+            format: cfg.input_format,
+            mask: cfg.mask,
+        };
+        let stats = genome_stats(&src, &selection, &pool)?;
         info!(
             "genome statistics: {} contigs, {} bp, {} CpGs",
             stats.per_contig.len(),
@@ -62,12 +63,7 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         detector.prepare(&stats)?;
     }
 
-    let out: Box<dyn Write> = match &cfg.output {
-        None => Box::new(io::stdout().lock()),
-        Some(path) => {
-            Box::new(File::create(path).with_context(|| format!("creating {}", path.display()))?)
-        }
-    };
+    let out = open_output(cfg.output.as_ref())?;
     let mut writer = new_writer(cfg.format, cfg.writer.clone(), out);
     writer.begin().context("writing output")?;
     let bar = cfg.progress.then(progress::start);
@@ -115,10 +111,87 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Genome-stats pre-pass (DESIGN §8.3): statistics of every selected contig,
-/// computed on the workers and folded in input order.
+/// Run `stats`: the composition of every selected contig, in input order,
+/// then a `#total` line.
+///
+/// # Errors
+/// On unreadable or malformed input, duplicate contig names, or write failure.
+pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
+    let selection = Selection::resolve(&cfg.selection)?;
+    let pool = worker_pool(cfg.threads)?;
+    let src = Inputs {
+        paths: &cfg.inputs,
+        format: cfg.input_format,
+        mask: cfg.mask,
+    };
+    let stats = genome_stats(&src, &selection, &pool)?;
+    if let Some((names, _)) = &selection.names {
+        let seen: HashSet<&str> = stats.per_contig.iter().map(|c| c.name.as_str()).collect();
+        let missing: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !seen.contains(n))
+            .collect();
+        if !missing.is_empty() {
+            warn!("requested contigs not found: {}", missing.join(", "));
+        }
+    }
+    let mut w = StatsWriter::new(open_output(cfg.output.as_ref())?);
+    let write = |w: &mut StatsWriter<_>| -> io::Result<()> {
+        w.begin(cfg.provenance.as_deref())?;
+        for c in &stats.per_contig {
+            let k = &c.composition;
+            let s = CompositionSummary::new(k, &c.background.distances, cfg.formula);
+            w.row(&c.name, k, &s)?;
+        }
+        let k = stats.composition();
+        w.total(
+            &k,
+            &CompositionSummary::new(&k, &stats.background.distances, cfg.formula),
+        )?;
+        w.finish()
+    };
+    write(&mut w).context("writing output")?;
+    info!(
+        "{} contigs, {} bp, {} CpGs",
+        stats.per_contig.len(),
+        stats.total_len,
+        stats.cpg
+    );
+    Ok(())
+}
+
+fn worker_pool(threads: usize) -> anyhow::Result<rayon::ThreadPool> {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .thread_name(|i| format!("cpgisle-worker-{i}"))
+        .build()
+        .context("starting worker threads")?;
+    debug!("{} worker threads", pool.current_num_threads());
+    Ok(pool)
+}
+
+fn open_output(path: Option<&PathBuf>) -> anyhow::Result<Box<dyn Write>> {
+    Ok(match path {
+        None => Box::new(io::stdout().lock()),
+        Some(path) => {
+            Box::new(File::create(path).with_context(|| format!("creating {}", path.display()))?)
+        }
+    })
+}
+
+/// Input files and how to read them.
+struct Inputs<'a> {
+    paths: &'a [PathBuf],
+    format: InputFormat,
+    mask: MaskPolicy,
+}
+
+/// Statistics of every selected contig (the `stats` subcommand, and the
+/// genome-stats pre-pass of DESIGN §8.3), computed on the workers and folded
+/// in input order.
 fn genome_stats(
-    cfg: &RunConfig,
+    src: &Inputs,
     sel: &Selection,
     pool: &rayon::ThreadPool,
 ) -> anyhow::Result<GenomeStats> {
@@ -126,11 +199,19 @@ fn genome_stats(
     let (read, mut per_contig) = std::thread::scope(|s| {
         let reader = s.spawn(move || -> anyhow::Result<()> {
             let mut idx = 0;
-            for input in &cfg.inputs {
-                let reader = FastaReader::open(input, cfg.input_format)
+            let mut seen = HashSet::new();
+            for input in src.paths {
+                let reader = FastaReader::open(input, src.format)
                     .with_context(|| format!("opening {}", input.display()))?;
                 for rec in reader {
                     let raw = rec.with_context(|| format!("reading {}", input.display()))?;
+                    if !seen.insert(raw.name.clone()) {
+                        return Err(anyhow!(
+                            "duplicate contig name '{}' (in {}); contig names must be unique across inputs",
+                            raw.name,
+                            input.display()
+                        ));
+                    }
                     if sel.accepts(&raw) {
                         if tx.send((idx, raw)).is_err() {
                             return Ok(());
@@ -141,7 +222,7 @@ fn genome_stats(
             }
             Ok(())
         });
-        let mask = cfg.mask;
+        let mask = src.mask;
         let stats: Vec<(usize, ContigStats)> = pool.install(|| {
             rx.into_iter()
                 .par_bridge()

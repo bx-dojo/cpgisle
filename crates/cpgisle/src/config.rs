@@ -19,7 +19,8 @@ use cpgisle_io::output::{OutputFormat, WriterOptions};
 use regex::Regex;
 
 use crate::cli::{
-    self, CommonArgs, CpgclusterArgs, DetectAlgorithm, GgfArgs, TakaiJonesArgs, UcscArgs,
+    self, CommonArgs, CpgclusterArgs, DetectAlgorithm, GgfArgs, SequenceOpts, StatsArgs,
+    TakaiJonesArgs, UcscArgs,
 };
 
 /// A usage error, reported like clap's own errors (exit code 2).
@@ -178,10 +179,7 @@ impl RunConfig {
     /// On invalid or not-yet-supported option combinations.
     pub fn from_detect(alg: &DetectAlgorithm) -> Result<Self, UsageError> {
         let c = alg.common();
-        let formula = match c.statistics.obs_exp_formula {
-            cli::ObsExpFormula::Ggf => ObsExpFormula::Ggf,
-            cli::ObsExpFormula::Saxonov => ObsExpFormula::Saxonov,
-        };
+        let formula = obs_exp_formula(c.statistics.obs_exp_formula);
         let algorithm = match alg {
             DetectAlgorithm::Ucsc(a) => AlgorithmParams::Ucsc(ucsc_params(a, formula)),
             DetectAlgorithm::Ggf(a) => AlgorithmParams::Ggf(ggf_params(a, formula)),
@@ -203,16 +201,9 @@ impl RunConfig {
         let (format, output) = output_target(c)?;
         let s = &c.sequence;
         let o = &c.output;
-        let mask = match s.mask {
-            cli::MaskPolicy::None => MaskPolicy::Ignore,
-            cli::MaskPolicy::Soft => MaskPolicy::SoftToN,
-        };
-        let selection = contig_selection(c)?;
-        let input_format = match s.input_format {
-            cli::InputFormat::Auto => InputFormat::Auto,
-            cli::InputFormat::Fasta => InputFormat::Fasta,
-            cli::InputFormat::TwoBit => InputFormat::TwoBit,
-        };
+        let mask = mask_policy(s);
+        let selection = contig_selection(s)?;
+        let input_format = input_format(s);
 
         let mut cfg = Self {
             inputs: c.inputs.clone(),
@@ -252,34 +243,119 @@ impl RunConfig {
             self.algorithm.name(),
             self.algorithm.describe()
         );
-        let _ = write!(
-            s,
-            " obs_exp_formula={} mask={} inputs=",
-            match self.formula {
-                ObsExpFormula::Ggf => "ggf",
-                ObsExpFormula::Saxonov => "saxonov",
-            },
-            match self.mask {
-                MaskPolicy::Ignore => "none",
-                MaskPolicy::SoftToN => "soft",
-            },
+        describe_inputs(
+            &mut s,
+            self.formula,
+            self.mask,
+            &self.inputs,
+            &self.selection,
         );
-        let names: Vec<String> = self.inputs.iter().map(|p| basename(p)).collect();
-        s.push_str(&names.join(","));
-        let sel = &self.selection;
-        if let Some(list) = &sel.names {
-            let _ = write!(s, " contigs={}", list.join(","));
-        }
-        if let Some(path) = &sel.names_file {
-            let _ = write!(s, " contigs_file={}", basename(path));
-        }
-        if let Some(re) = &sel.exclude {
-            let _ = write!(s, " exclude_regex={}", re.as_str());
-        }
-        if sel.min_length > 0 {
-            let _ = write!(s, " min_contig_length={}", sel.min_length);
-        }
         s
+    }
+}
+
+/// Validated configuration of a `stats` run.
+#[derive(Debug, Clone)]
+pub struct StatsConfig {
+    /// Input files (`-` = stdin).
+    pub inputs: Vec<PathBuf>,
+    /// Input format.
+    pub input_format: InputFormat,
+    /// Soft-mask policy.
+    pub mask: MaskPolicy,
+    /// Contig selection.
+    pub selection: ContigSelection,
+    /// Obs/exp formula.
+    pub formula: ObsExpFormula,
+    /// Output path; `None` = stdout.
+    pub output: Option<PathBuf>,
+    /// Provenance line; `None` with `--no-header`.
+    pub provenance: Option<String>,
+    /// Worker threads (0 = all cores).
+    pub threads: usize,
+}
+
+impl StatsConfig {
+    /// Validate the arguments of `cpgisle stats`.
+    ///
+    /// # Errors
+    /// On invalid or not-yet-supported options.
+    pub fn from_args(a: &StatsArgs) -> Result<Self, UsageError> {
+        check_stdin(&a.inputs)?;
+        let mut cfg = Self {
+            inputs: a.inputs.clone(),
+            input_format: input_format(&a.sequence),
+            mask: mask_policy(&a.sequence),
+            selection: contig_selection(&a.sequence)?,
+            formula: obs_exp_formula(a.statistics.obs_exp_formula),
+            output: output_path(a.output.as_ref())?,
+            provenance: None,
+            threads: a.threads,
+        };
+        if !a.no_header {
+            let mut s = format!("cpgisle {} stats", env!("CARGO_PKG_VERSION"));
+            describe_inputs(&mut s, cfg.formula, cfg.mask, &cfg.inputs, &cfg.selection);
+            cfg.provenance = Some(s);
+        }
+        Ok(cfg)
+    }
+}
+
+/// Provenance: statistics, masking, inputs and contig selection.
+fn describe_inputs(
+    s: &mut String,
+    formula: ObsExpFormula,
+    mask: MaskPolicy,
+    inputs: &[PathBuf],
+    sel: &ContigSelection,
+) {
+    let _ = write!(
+        s,
+        " obs_exp_formula={} mask={} inputs=",
+        match formula {
+            ObsExpFormula::Ggf => "ggf",
+            ObsExpFormula::Saxonov => "saxonov",
+        },
+        match mask {
+            MaskPolicy::Ignore => "none",
+            MaskPolicy::SoftToN => "soft",
+        },
+    );
+    let names: Vec<String> = inputs.iter().map(|p| basename(p)).collect();
+    s.push_str(&names.join(","));
+    if let Some(list) = &sel.names {
+        let _ = write!(s, " contigs={}", list.join(","));
+    }
+    if let Some(path) = &sel.names_file {
+        let _ = write!(s, " contigs_file={}", basename(path));
+    }
+    if let Some(re) = &sel.exclude {
+        let _ = write!(s, " exclude_regex={}", re.as_str());
+    }
+    if sel.min_length > 0 {
+        let _ = write!(s, " min_contig_length={}", sel.min_length);
+    }
+}
+
+fn obs_exp_formula(f: cli::ObsExpFormula) -> ObsExpFormula {
+    match f {
+        cli::ObsExpFormula::Ggf => ObsExpFormula::Ggf,
+        cli::ObsExpFormula::Saxonov => ObsExpFormula::Saxonov,
+    }
+}
+
+fn mask_policy(s: &SequenceOpts) -> MaskPolicy {
+    match s.mask {
+        cli::MaskPolicy::None => MaskPolicy::Ignore,
+        cli::MaskPolicy::Soft => MaskPolicy::SoftToN,
+    }
+}
+
+fn input_format(s: &SequenceOpts) -> InputFormat {
+    match s.input_format {
+        cli::InputFormat::Auto => InputFormat::Auto,
+        cli::InputFormat::Fasta => InputFormat::Fasta,
+        cli::InputFormat::TwoBit => InputFormat::TwoBit,
     }
 }
 
@@ -292,8 +368,7 @@ fn basename(p: &Path) -> String {
 
 /// Contig selection options; the regular expression is compiled here so a
 /// bad pattern is a usage error.
-fn contig_selection(c: &CommonArgs) -> Result<ContigSelection, UsageError> {
-    let s = &c.sequence;
+fn contig_selection(s: &SequenceOpts) -> Result<ContigSelection, UsageError> {
     let exclude = s
         .exclude_regex
         .as_deref()
@@ -364,7 +439,14 @@ fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
             "--bed-extra and --track-line only apply to -f bed",
         ));
     }
-    let output = o.output.clone().filter(|p| p.as_os_str() != "-");
+    let output = output_path(o.output.as_ref())?;
+    check_stdin(&c.inputs)?;
+    Ok((format, output))
+}
+
+/// `-o`: `-` is stdout; bgzip output comes in M5.
+fn output_path(path: Option<&PathBuf>) -> Result<Option<PathBuf>, UsageError> {
+    let output = path.filter(|p| p.as_os_str() != "-").cloned();
     if output
         .as_deref()
         .and_then(Path::extension)
@@ -374,12 +456,16 @@ fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
             "bgzip output (.gz) is not implemented yet (planned for M5)",
         ));
     }
-    if c.inputs.iter().filter(|p| p.as_os_str() == "-").count() > 1 {
+    Ok(output)
+}
+
+fn check_stdin(inputs: &[PathBuf]) -> Result<(), UsageError> {
+    if inputs.iter().filter(|p| p.as_os_str() == "-").count() > 1 {
         return Err(UsageError::invalid(
             "standard input (-) can be read only once",
         ));
     }
-    Ok((format, output))
+    Ok(())
 }
 
 /// `ucsc` detector parameters.
@@ -467,7 +553,9 @@ mod tests {
         let mut v = vec!["cpgisle", "detect", algorithm];
         v.extend_from_slice(args);
         v.push("in.fa");
-        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command;
+        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command else {
+            unreachable!("parsed `detect`")
+        };
         RunConfig::from_detect(&algorithm)
     }
 
@@ -575,11 +663,15 @@ mod tests {
             "genome",
             "-",
         ];
-        let Command::Detect { algorithm } = Cli::try_parse_from(v.clone()).unwrap().command;
+        let Command::Detect { algorithm } = Cli::try_parse_from(v.clone()).unwrap().command else {
+            unreachable!("parsed `detect`")
+        };
         let e = RunConfig::from_detect(&algorithm).unwrap_err();
         assert!(e.msg.contains("standard input"), "{}", e.msg);
         v[4] = "contig";
-        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command;
+        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command else {
+            unreachable!("parsed `detect`")
+        };
         assert!(RunConfig::from_detect(&algorithm).is_ok());
     }
 

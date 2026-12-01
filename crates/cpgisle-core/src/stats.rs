@@ -242,6 +242,40 @@ impl ContigStats {
     }
 }
 
+/// Whole-sequence summary for `cpgisle stats` (DESIGN §11): fractions over the
+/// non-N bases, so assembly gaps do not dilute them.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CompositionSummary {
+    /// Bases other than `N` (`length − n`).
+    pub acgt: u64,
+    /// `(C + G) / acgt`; `None` without ACGT bases.
+    pub gc_fraction: Option<f64>,
+    /// `CpG / acgt`; `None` without ACGT bases.
+    pub cpg_fraction: Option<f64>,
+    /// Obs/exp over the ACGT bases (`0.0` when C or G is absent); `None`
+    /// without ACGT bases.
+    pub obs_exp: Option<f64>,
+    /// Median distance between neighbouring CpGs (CpGcluster's default
+    /// threshold); `None` with fewer than two CpGs.
+    pub median_cpg_distance: Option<f64>,
+}
+
+impl CompositionSummary {
+    /// Summarize counts and CpG distances.
+    #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
+    pub fn new(k: &Composition, distances: &DistanceHistogram, formula: ObsExpFormula) -> Self {
+        let acgt = k.length - k.n;
+        let frac = |x: u64| (acgt > 0).then(|| x as f64 / acgt as f64);
+        Self {
+            acgt,
+            gc_fraction: frac(k.c + k.g),
+            cpg_fraction: frac(k.cpg),
+            obs_exp: (acgt > 0).then(|| formula.compute(acgt, k.c, k.g, k.cpg)),
+            median_cpg_distance: distances.percentile(50.0),
+        }
+    }
+}
+
 /// Genome-wide statistics for detectors that need them (`needs_genome_stats`).
 ///
 /// Mergeable: per-contig stats are computed in parallel and folded in input
@@ -277,6 +311,18 @@ impl GenomeStats {
         self.per_contig.push(contig);
     }
 
+    /// Base and CpG counts over all contigs (CpGs spanning two contigs do
+    /// not exist).
+    pub fn composition(&self) -> Composition {
+        Composition {
+            length: self.total_len,
+            c: self.c,
+            g: self.g,
+            n: self.n,
+            cpg: self.cpg,
+        }
+    }
+
     /// Fold `other` (covering later contigs) into `self`.
     pub fn merge(&mut self, other: Self) {
         self.total_len += other.total_len;
@@ -292,6 +338,34 @@ impl GenomeStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn summary_uses_acgt_bases() {
+        // 10 bp, 4 N: ACGT bases = 6 (C=2, G=2, CpG=2 at 1 and 8).
+        let seq = b"ACGNNNNTCG";
+        let k = Composition::count(seq);
+        let bg = CpgBackground::scan(seq);
+        let s = CompositionSummary::new(&k, &bg.distances, ObsExpFormula::Ggf);
+        assert_eq!(s.acgt, 6);
+        assert_eq!(s.gc_fraction, Some(4.0 / 6.0));
+        assert_eq!(s.cpg_fraction, Some(2.0 / 6.0));
+        assert_eq!(s.obs_exp, Some(2.0 * 6.0 / 4.0));
+        assert_eq!(s.median_cpg_distance, Some(6.0)); // 8 − 1 − 1
+        let none = CompositionSummary::new(
+            &Composition::count(b"NNN"),
+            &DistanceHistogram::default(),
+            ObsExpFormula::Ggf,
+        );
+        assert_eq!(
+            (
+                none.acgt,
+                none.gc_fraction,
+                none.obs_exp,
+                none.median_cpg_distance
+            ),
+            (0, None, None, None)
+        );
+    }
 
     #[test]
     fn count_basic() {

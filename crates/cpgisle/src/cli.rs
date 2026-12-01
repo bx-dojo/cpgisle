@@ -37,6 +37,44 @@ pub enum Command {
         #[command(subcommand)]
         algorithm: DetectAlgorithm,
     },
+    /// Per-contig composition: base counts, CpGs, GC and CpG fractions,
+    /// obs/exp (over non-N bases) and the median CpG distance.
+    #[command(arg_required_else_help = true)]
+    Stats(Box<StatsArgs>),
+}
+
+/// `cpgisle stats`.
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    /// Input sequence file(s); `-` reads standard input.
+    #[arg(value_name = "INPUT", required = true, num_args = 1.., help_heading = None)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Output file (`-` = stdout) [default: stdout].
+    #[arg(short, long, value_name = "PATH|-", help_heading = "Output")]
+    pub output: Option<PathBuf>,
+
+    /// Do not write the provenance header line.
+    #[arg(long, help_heading = "Output")]
+    pub no_header: bool,
+
+    /// Worker threads (0 = all logical cores).
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Performance"
+    )]
+    pub threads: usize,
 }
 
 /// `cpgisle detect <ALGORITHM>`. Defaults follow each original publication.
@@ -587,7 +625,9 @@ mod tests {
         let mut v = vec!["cpgisle", "detect"];
         v.extend_from_slice(args);
         Cli::try_parse_from(v).map(|c| {
-            let Command::Detect { algorithm } = c.command;
+            let Command::Detect { algorithm } = c.command else {
+                unreachable!("parsed `detect`")
+            };
             algorithm
         })
     }

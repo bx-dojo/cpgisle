@@ -581,3 +581,51 @@ fn cpgcluster_reports_p_values_and_genome_scope_runs() {
     assert_ne!(genome, "");
     assert!(tsv.contains("stats_scope=contig"));
 }
+
+/// Run `stats` with `args`, expect success, return stdout.
+fn stats(args: &[&str]) -> String {
+    let out = cpgisle().arg("stats").args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "stats {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn stats_table_snapshot() {
+    let inputs = [fixture("multi.fa"), fixture("all_n.fa")];
+    let args: Vec<&str> = inputs.iter().map(|p| p.to_str().unwrap()).collect();
+    insta::assert_snapshot!(without_version(&stats(&args)));
+}
+
+#[test]
+fn stats_is_identical_across_thread_counts_and_selects_contigs() {
+    let fa = many_contigs_fasta();
+    let path = fa.path().to_str().unwrap();
+    let one = stats(&[path, "-t", "1"]);
+    assert!(one.lines().count() > 300);
+    assert_eq!(one, stats(&[path, "-t", "8"]));
+
+    let multi = fixture("multi.fa");
+    let multi = multi.to_str().unwrap();
+    let sel = stats(&[multi, "--contigs", "chrD,chrA,chrZ", "--no-header"]);
+    let names: Vec<&str> = sel.lines().map(|l| l.split('\t').next().unwrap()).collect();
+    assert_eq!(names, ["#chrom", "chrA", "chrD", "#total"]);
+    // Soft masking turns lowercase into N, which the fractions exclude.
+    let lower = fixture("lowercase.fa");
+    let masked = stats(&[lower.to_str().unwrap(), "--mask", "soft", "--no-header"]);
+    let row: Vec<&str> = masked.lines().nth(1).unwrap().split('\t').collect();
+    assert_ne!(row[3], "0", "{masked}");
+}
+
+#[test]
+fn stats_rejects_duplicate_contig_names() {
+    cpgisle()
+        .arg("stats")
+        .args([fixture("planted.fa"), fixture("planted.fa.gz")])
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("duplicate contig name 'planted'"));
+}

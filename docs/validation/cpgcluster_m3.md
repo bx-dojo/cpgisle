@@ -37,5 +37,8 @@ alone: the oracle uses per-chromosome statistics (cpgisle `--stats-scope contig`
 - **Statistics scope**: per chromosome, as the paper says.
 
 ## Oracle quirk (not reproduced)
-The oracle's log reports "Length without Ns" larger than "Length" (chr21: 46,709,983
-vs 40,088,619). It doesn't affect the clusters or p-values, which match.
+The oracle's log swaps two labels: its "Length" (chr21: 40,088,619) is the
+number of non-N bases and its "Length without Ns" (46,709,983) is the full
+length (cf. `cpgisle stats`: `length` 46,709,983, `acgt` 40,088,619). Its GC
+content (40.938%) and CpG count (462,299) equal `cpgisle stats`. The clusters
+and p-values are not affected.
