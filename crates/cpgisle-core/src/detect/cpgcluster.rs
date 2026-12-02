@@ -12,10 +12,10 @@
 
 use statrs::function::gamma::ln_gamma;
 
-use crate::detect::{DetectOutput, Detector, RawIsland, islands_are_valid};
+use crate::detect::{DetectOutput, Detector, Evaluation, Evaluator, RawIsland, islands_are_valid};
 use crate::error::CoreError;
 use crate::seq::ContigView;
-use crate::stats::{CpgBackground, GenomeStats};
+use crate::stats::{Composition, CpgBackground, GenomeStats};
 
 /// Where the distance threshold and CpG probability come from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -145,17 +145,22 @@ impl CpgclusterDetector {
 }
 
 /// The island of a cluster `[first, last + 2)` with `n` CpGs.
-#[allow(clippy::cast_precision_loss)] // lengths are far below 2^52
 fn cluster_island(first: usize, last: usize, n: u64, p: f64) -> RawIsland {
-    let len = (last + 2 - first) as u64;
-    let failures = len - 2 * n;
-    let ln_p = ln_neg_binomial_cdf(n - 1, failures, p);
+    let (start, end) = (first as u64, (last + 2) as u64);
+    let (score, p_value) = cluster_p_value(end - start, n, p);
     RawIsland {
-        start: first as u64,
-        end: (last + 2) as u64,
-        score: Some(-ln_p / std::f64::consts::LN_10),
-        p_value: Some(ln_p.exp()),
+        start,
+        end,
+        score: Some(score),
+        p_value: Some(p_value),
     }
+}
+
+/// `(−log10 p, p)` of `n ≥ 2` CpGs in a region of `len` bp: the probability
+/// of `n − 1` further CpGs among `len − 2n` non-CpG dinucleotides.
+fn cluster_p_value(len: u64, n: u64, p: f64) -> (f64, f64) {
+    let ln_p = ln_neg_binomial_cdf(n - 1, len - 2 * n, p);
+    (-ln_p / std::f64::consts::LN_10, ln_p.exp())
 }
 
 /// `ln P(X ≤ k)` for `X` ~ number of failures before the `r`-th success with
@@ -215,6 +220,26 @@ impl Detector for CpgclusterDetector {
 
     fn needs_genome_stats(&self) -> bool {
         self.params.scope == StatsScope::Genome
+    }
+
+    /// p-value recomputed for the region with the contig's (or genome's)
+    /// background; passes if it is below the cut-off. Regions with fewer
+    /// than two CpGs have no p-value and fail.
+    fn evaluator<'a>(&'a self, seq: &'a [u8]) -> Evaluator<'a> {
+        let bg = match self.params.scope {
+            StatsScope::Contig => self.background(&CpgBackground::scan(seq)),
+            StatsScope::Genome => self.genome,
+        };
+        Box::new(move |k: &Composition| {
+            let pv = bg
+                .filter(|_| k.cpg >= 2)
+                .map(|bg| cluster_p_value(k.length, k.cpg, bg.cpg_probability));
+            Evaluation {
+                score: pv.map(|(s, _)| s),
+                p_value: pv.map(|(_, p)| p),
+                passes: pv.is_some_and(|(_, p)| p < self.params.max_p_value),
+            }
+        })
     }
 
     fn prepare(&mut self, stats: &GenomeStats) -> Result<(), CoreError> {
