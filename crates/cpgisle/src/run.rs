@@ -1,9 +1,11 @@
-//! `detect` and `stats` runners. `detect` (DESIGN §8.1):
+//! `detect`, `annotate` and `stats` runners. `detect` and `annotate --genome`
+//! (DESIGN §8.1):
 //!
 //! ```text
 //! reader thread ──(bounded channel)──▶ rayon workers ──▶ collector (this thread)
 //!   reads + selects contigs              normalize, detect     reorders by input order,
-//!   duplicate-name check                                        assigns IDs, writes
+//!   duplicate-name check                 (or take BED islands), assigns IDs, writes
+//!                                        merge, flank, cluster
 //! ```
 //!
 //! Every message carries a sequence number assigned by the reader, and the
@@ -12,28 +14,33 @@
 //! At most `threads + 2` sequences are resident: one per worker, one queued
 //! in the channel and one being read.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use anyhow::{Context, anyhow};
-use cpgisle_core::detect::Detector;
-use cpgisle_core::pipeline::{ContigResult, PipelineOptions, process_contig};
-use cpgisle_core::region::IdAssigner;
+use anyhow::{Context, anyhow, bail};
+use cpgisle_core::detect::{Detector, RawIsland};
+use cpgisle_core::pipeline::{
+    ContigResult, PipelineOptions, Target, annotate_contig, process_contig,
+};
+use cpgisle_core::region::{FeatureKind, IdAssigner};
 use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
 use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
+use cpgisle_io::input::bed::{IslandBed, read_chrom_sizes, read_islands};
 use cpgisle_io::input::{FastaReader, InputFormat, RawContig};
 use cpgisle_io::output::stats::StatsWriter;
-use cpgisle_io::output::{FeatureWriter, new_writer};
+use cpgisle_io::output::{FeatureWriter, SplitWriter, kind_file_part, new_writer};
 use crossbeam_channel::{Receiver, Sender};
 use indicatif::ProgressBar;
 use rayon::iter::{ParallelBridge, ParallelIterator};
 use regex::Regex;
 use tracing::{debug, info, warn};
 
-use crate::config::{ContigSelection, RunConfig, StatsConfig};
+use crate::config::{
+    AnnotateConfig, ContigSelection, OutputConfig, OutputTarget, Reference, RunConfig, StatsConfig,
+};
 use crate::progress;
 
 /// Run `detect` with a validated configuration.
@@ -42,17 +49,14 @@ use crate::progress;
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     let mut detector = cfg.algorithm.detector()?;
-    let opts = PipelineOptions {
-        formula: cfg.formula,
-    };
     let selection = Selection::resolve(&cfg.selection)?;
     let pool = worker_pool(cfg.threads)?;
+    let src = Inputs {
+        paths: &cfg.inputs,
+        format: cfg.input_format,
+        mask: cfg.mask,
+    };
     if detector.needs_genome_stats() {
-        let src = Inputs {
-            paths: &cfg.inputs,
-            format: cfg.input_format,
-            mask: cfg.mask,
-        };
         let stats = genome_stats(&src, &selection, &pool)?;
         info!(
             "genome statistics: {} contigs, {} bp, {} CpGs",
@@ -62,25 +66,231 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         );
         detector.prepare(&stats)?;
     }
+    let job = Job {
+        src: &src,
+        selection: &selection,
+        source: IslandSource::Detect(detector.as_ref()),
+        opts: cfg.pipeline,
+        output: &cfg.output,
+        progress: cfg.progress,
+    };
+    run_contigs(&job, &pool)
+}
 
-    let out = open_output(cfg.output.as_ref())?;
-    let mut writer = new_writer(cfg.format, cfg.writer.clone(), out);
+/// Run `annotate`: flanks, merging and clusters for the islands of a BED
+/// file, over the contigs of the genome (with statistics) or a chrom-sizes
+/// file (without).
+///
+/// # Errors
+/// On unreadable or malformed input, overlapping islands (without
+/// `--merge-gap`), islands outside their contig, islands on contigs missing
+/// from the reference, or write failure.
+pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
+    let bed = read_islands(&cfg.islands)
+        .with_context(|| format!("reading islands from {}", cfg.islands.display()))?;
+    if cfg.pipeline.merge.is_none() {
+        check_overlaps(&bed)?;
+    }
+    info!("{} islands on {} contigs", bed.count, bed.order.len());
+    let islands: HashMap<String, Vec<RawIsland>> = bed
+        .by_contig
+        .iter()
+        .map(|(name, v)| {
+            let raw = v
+                .iter()
+                .map(|&(start, end)| RawIsland {
+                    start,
+                    end,
+                    score: None,
+                    p_value: None,
+                })
+                .collect();
+            (name.clone(), raw)
+        })
+        .collect();
+    let selection = Selection::resolve(&cfg.selection)?;
+    match &cfg.reference {
+        Reference::Genome { path, format, mask } => {
+            let paths = [path.clone()];
+            let src = Inputs {
+                paths: &paths,
+                format: *format,
+                mask: *mask,
+            };
+            let job = Job {
+                src: &src,
+                selection: &selection,
+                source: IslandSource::Given {
+                    islands: &islands,
+                    contigs: &bed.order,
+                },
+                opts: cfg.pipeline,
+                output: &cfg.output,
+                progress: cfg.progress,
+            };
+            run_contigs(&job, &worker_pool(cfg.threads)?)
+        }
+        Reference::ChromSizes(path) => annotate_sizes(cfg, path, &bed, &islands, &selection),
+    }
+}
+
+/// Islands must not overlap unless they are merged (decision 2026-12-02).
+fn check_overlaps(bed: &IslandBed) -> anyhow::Result<()> {
+    for name in &bed.order {
+        if let Some(w) = bed.by_contig[name].windows(2).find(|w| w[1].0 < w[0].1) {
+            bail!(
+                "overlapping islands {name}:{}-{} and {name}:{}-{}; merge them with --merge-gap 0",
+                w[0].0,
+                w[0].1,
+                w[1].0,
+                w[1].1
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Error if an island ends beyond its contig.
+fn check_bounds(name: &str, islands: &[RawIsland], len: u64) -> anyhow::Result<()> {
+    if let Some(i) = islands.iter().find(|i| i.end > len) {
+        bail!(
+            "island {name}:{}-{} extends past the end of contig {name} ({len} bp)",
+            i.start,
+            i.end
+        );
+    }
+    Ok(())
+}
+
+/// Algorithm label of islands read from a BED file (an empty field).
+const EXTERNAL: &str = ".";
+
+/// `annotate --chrom-sizes`: no sequence, so no threads are needed.
+fn annotate_sizes(
+    cfg: &AnnotateConfig,
+    path: &Path,
+    bed: &IslandBed,
+    islands: &HashMap<String, Vec<RawIsland>>,
+    selection: &Selection,
+) -> anyhow::Result<()> {
+    let sizes = read_chrom_sizes(path)
+        .with_context(|| format!("reading chrom sizes from {}", path.display()))?;
+    let known: HashSet<&str> = sizes.iter().map(|(n, _)| n.as_str()).collect();
+    let missing: Vec<&str> = bed
+        .order
+        .iter()
+        .map(String::as_str)
+        .filter(|n| selection.accepts_name(n) && !known.contains(n))
+        .collect();
+    if !missing.is_empty() {
+        bail!(
+            "islands on contigs not listed in {}: {}",
+            path.display(),
+            missing.join(", ")
+        );
+    }
+    if let Some((names, _)) = &selection.names {
+        let absent: Vec<&str> = names
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !known.contains(n))
+            .collect();
+        if !absent.is_empty() {
+            warn!("requested contigs not found: {}", absent.join(", "));
+        }
+    }
+    let mut writer = open_writer(&cfg.output)?;
     writer.begin().context("writing output")?;
-    let bar = cfg.progress.then(progress::start);
+    let mut ids = IdAssigner::new();
+    let mut sum = Summary::default();
+    let mut contig_idx = 0u32;
+    for (name, len) in &sizes {
+        if !selection.accepts_name(name) || *len < selection.min_length {
+            continue;
+        }
+        let isl = islands.get(name).map_or(&[][..], Vec::as_slice);
+        check_bounds(name, isl, *len)?;
+        let target = Target {
+            contig_idx,
+            len: *len,
+            seq: None,
+            algorithm: EXTERNAL,
+        };
+        let features = annotate_contig(&target, isl, None, &cfg.pipeline);
+        let labels = ids.assign(&features);
+        writer
+            .write_contig(name, &features, &labels)
+            .context("writing output")?;
+        sum.add(*len, &features);
+        contig_idx += 1;
+    }
+    writer.finish().context("writing output")?;
+    sum.log();
+    Ok(())
+}
+
+/// Open the feature writer(s): one stream, or one file per kind.
+fn open_writer(o: &OutputConfig) -> anyhow::Result<Box<dyn FeatureWriter>> {
+    Ok(match &o.target {
+        OutputTarget::Single(path) => new_writer(
+            o.format,
+            o.writer_options(None),
+            open_output(path.as_ref())?,
+        ),
+        OutputTarget::Prefix(prefix) => {
+            let mut parts = Vec::with_capacity(o.kinds.len());
+            for &kind in &o.kinds {
+                let path = PathBuf::from(format!(
+                    "{prefix}.{}.{}",
+                    kind_file_part(kind),
+                    o.format.extension()
+                ));
+                let out = open_output(Some(&path))?;
+                parts.push((
+                    kind,
+                    new_writer(o.format, o.writer_options(Some(kind)), out),
+                ));
+            }
+            Box::new(SplitWriter::new(parts))
+        }
+    })
+}
+
+/// What `run_contigs` does with each contig.
+struct Job<'a> {
+    src: &'a Inputs<'a>,
+    selection: &'a Selection,
+    source: IslandSource<'a>,
+    opts: PipelineOptions,
+    output: &'a OutputConfig,
+    progress: bool,
+}
+
+/// Read, process and write every selected contig with the threaded
+/// pipeline (module docs).
+fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
+    let mut writer = open_writer(job.output)?;
+    writer.begin().context("writing output")?;
+    let bar = job.progress.then(progress::start);
 
     let (work_tx, work_rx) = crossbeam_channel::bounded::<Work>(1);
     let (event_tx, event_rx) = crossbeam_channel::unbounded::<(u64, Event)>();
     let cancel = AtomicBool::new(false);
     let worker = Worker {
-        detector: detector.as_ref(),
-        opts,
-        mask: cfg.mask,
+        source: job.source,
+        opts: job.opts,
+        mask: job.src.mask,
+    };
+    let required = match job.source {
+        IslandSource::Given { contigs, .. } => contigs,
+        IslandSource::Detect(_) => &[],
     };
 
     let summary = std::thread::scope(|s| {
         let reader_tx = event_tx.clone();
-        let (cancel, selection, pool) = (&cancel, &selection, &pool);
-        s.spawn(move || read_inputs(cfg, selection, &work_tx, &reader_tx, cancel));
+        let cancel = &cancel;
+        let (src, selection) = (job.src, job.selection);
+        s.spawn(move || read_inputs(src, selection, required, &work_tx, &reader_tx, cancel));
         s.spawn(move || {
             pool.install(|| {
                 work_rx
@@ -261,9 +471,13 @@ enum Event {
     Contig(Box<ContigDone>),
     /// An input file contained no sequences.
     EmptyInput(String),
-    /// Reading finished; contigs skipped by the selection, and requested
-    /// names that were never seen.
-    ReaderDone { skipped: u64, missing: Vec<String> },
+    /// Reading finished; contigs skipped by the selection, requested names
+    /// that were never seen, and island contigs missing from the genome.
+    ReaderDone {
+        skipped: u64,
+        missing: Vec<String>,
+        absent: Vec<String>,
+    },
     /// Reading or processing failed; earlier output is still written.
     Failed(anyhow::Error),
 }
@@ -276,10 +490,22 @@ struct ContigDone {
     result: ContigResult,
 }
 
+/// Where a contig's islands come from.
+#[derive(Clone, Copy)]
+enum IslandSource<'a> {
+    /// Run the detector.
+    Detect(&'a dyn Detector),
+    /// Islands read from a BED file, and its contigs in order.
+    Given {
+        islands: &'a HashMap<String, Vec<RawIsland>>,
+        contigs: &'a [String],
+    },
+}
+
 /// Worker-side processing of one contig.
 #[derive(Clone, Copy)]
 struct Worker<'a> {
-    detector: &'a dyn Detector,
+    source: IslandSource<'a>,
     opts: PipelineOptions,
     mask: MaskPolicy,
 }
@@ -288,7 +514,28 @@ impl Worker<'_> {
     fn process(self, work: Work) -> Event {
         let contig = work.raw.normalize(self.mask);
         let view = ContigView::whole(&contig.name, &contig.seq);
-        match process_contig(&view, work.contig_idx, self.detector, &self.opts) {
+        let result = match self.source {
+            IslandSource::Detect(detector) => {
+                process_contig(&view, work.contig_idx, detector, &self.opts).map_err(|e| anyhow!(e))
+            }
+            IslandSource::Given { islands, .. } => {
+                let isl = islands.get(&contig.name).map_or(&[][..], Vec::as_slice);
+                let len = contig.seq.len() as u64;
+                check_bounds(&contig.name, isl, len).map(|()| {
+                    let target = Target {
+                        contig_idx: work.contig_idx,
+                        len,
+                        seq: Some(&contig.seq),
+                        algorithm: EXTERNAL,
+                    };
+                    ContigResult {
+                        features: annotate_contig(&target, isl, None, &self.opts),
+                        track: None,
+                    }
+                })
+            }
+        };
+        match result {
             Ok(result) => Event::Contig(Box::new(ContigDone {
                 all_n: contig.seq.iter().all(|&b| b == b'N'),
                 len: contig.seq.len() as u64,
@@ -296,9 +543,7 @@ impl Worker<'_> {
                 result,
                 name: contig.name,
             })),
-            Err(e) => {
-                Event::Failed(anyhow!(e).context(format!("processing contig {}", contig.name)))
-            }
+            Err(e) => Event::Failed(e.context(format!("processing contig {}", contig.name))),
         }
     }
 }
@@ -334,14 +579,15 @@ impl Selection {
     }
 
     fn accepts(&self, raw: &RawContig) -> bool {
+        self.accepts_name(&raw.name) && raw.seq.len() as u64 >= self.min_length
+    }
+
+    /// The name-based part of the selection (list and exclusion pattern).
+    fn accepts_name(&self, name: &str) -> bool {
         self.names
             .as_ref()
-            .is_none_or(|(_, set)| set.contains(&raw.name))
-            && self
-                .exclude
-                .as_ref()
-                .is_none_or(|re| !re.is_match(&raw.name))
-            && raw.seq.len() as u64 >= self.min_length
+            .is_none_or(|(_, set)| set.contains(name))
+            && self.exclude.as_ref().is_none_or(|re| !re.is_match(name))
     }
 }
 
@@ -359,10 +605,12 @@ fn read_names_file(path: &Path) -> anyhow::Result<Vec<String>> {
 }
 
 /// Reader thread: read every input in order, check names, apply the
-/// selection, and hand contigs to the workers.
+/// selection, and hand contigs to the workers. `required` contigs (those of
+/// an island BED) that pass the name selection must be present.
 fn read_inputs(
-    cfg: &RunConfig,
+    src: &Inputs,
     sel: &Selection,
+    required: &[String],
     work_tx: &Sender<Work>,
     events: &Sender<(u64, Event)>,
     cancel: &AtomicBool,
@@ -377,8 +625,8 @@ fn read_inputs(
     let mut seen = HashSet::new();
     let mut remaining = sel.names.as_ref().map(|(_, set)| set.clone());
 
-    'inputs: for input in &cfg.inputs {
-        let reader = match FastaReader::open(input, cfg.input_format) {
+    'inputs: for input in src.paths {
+        let reader = match FastaReader::open(input, src.format) {
             Ok(r) => r,
             Err(e) => {
                 emit(
@@ -450,7 +698,19 @@ fn read_inputs(
             .collect(),
         _ => Vec::new(),
     };
-    emit(&mut seq_no, Event::ReaderDone { skipped, missing });
+    let absent = required
+        .iter()
+        .filter(|n| sel.accepts_name(n) && !seen.contains(*n))
+        .cloned()
+        .collect();
+    emit(
+        &mut seq_no,
+        Event::ReaderDone {
+            skipped,
+            missing,
+            absent,
+        },
+    );
 }
 
 /// Totals reported at the end of a run.
@@ -459,10 +719,23 @@ struct Summary {
     contigs: u64,
     bases: u64,
     islands: u64,
+    /// Shores, shelves, open sea and clusters.
+    annotation: u64,
     report: NormalizeReport,
 }
 
 impl Summary {
+    fn add(&mut self, len: u64, features: &[cpgisle_core::region::Feature]) {
+        let islands = features
+            .iter()
+            .filter(|f| f.kind == FeatureKind::Island)
+            .count() as u64;
+        self.contigs += 1;
+        self.bases += len;
+        self.islands += islands;
+        self.annotation += features.len() as u64 - islands;
+    }
+
     fn log(&self) {
         if self.report.other > 0 {
             warn!(
@@ -477,8 +750,8 @@ impl Summary {
             );
         }
         info!(
-            "{} contigs, {} bp, {} islands",
-            self.contigs, self.bases, self.islands
+            "{} contigs, {} bp, {} islands, {} annotation features",
+            self.contigs, self.bases, self.islands, self.annotation
         );
     }
 }
@@ -512,15 +785,13 @@ fn collect(
                     } else if all_n {
                         warn!("contig {name} consists only of N");
                     }
-                    debug!("{name}: {len} bp, {} islands", result.features.len());
+                    debug!("{name}: {len} bp, {} features", result.features.len());
                     let labels = ids.assign(&result.features);
                     writer
                         .write_contig(&name, &result.features, &labels)
                         .context("writing output")?;
                     sum.report.merge(&report);
-                    sum.contigs += 1;
-                    sum.bases += len;
-                    sum.islands += result.features.len() as u64;
+                    sum.add(len, &result.features);
                     if let Some(bar) = bar {
                         bar.set_message(format!(
                             "{} contigs, {:.1} Mb, {} islands (last: {name})",
@@ -531,7 +802,17 @@ fn collect(
                     }
                 }
                 Event::EmptyInput(input) => warn!("{input}: no sequences found"),
-                Event::ReaderDone { skipped, missing } => {
+                Event::ReaderDone {
+                    skipped,
+                    missing,
+                    absent,
+                } => {
+                    if !absent.is_empty() {
+                        bail!(
+                            "islands on contigs not in the genome: {}",
+                            absent.join(", ")
+                        );
+                    }
                     if skipped > 0 {
                         info!("{skipped} contigs skipped by the contig selection");
                     }

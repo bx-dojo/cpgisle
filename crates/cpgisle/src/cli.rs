@@ -41,6 +41,59 @@ pub enum Command {
     /// obs/exp (over non-N bases) and the median CpG distance.
     #[command(arg_required_else_help = true)]
     Stats(Box<StatsArgs>),
+    /// Shores, shelves, open sea, merging and clusters for existing islands
+    /// (a BED file), with statistics when the genome sequence is given.
+    #[command(arg_required_else_help = true)]
+    Annotate(Box<AnnotateArgs>),
+}
+
+/// `cpgisle annotate`.
+#[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("reference")
+        .required(true)
+        .args(["genome", "chrom_sizes"])
+))]
+pub struct AnnotateArgs {
+    /// Island BED file (`chrom start end`, further columns ignored); `-`
+    /// reads standard input.
+    #[arg(long, value_name = "BED", help_heading = "Input")]
+    pub islands: PathBuf,
+
+    /// Genome sequence: features get statistics, contigs their lengths.
+    #[arg(long, value_name = "SEQ", help_heading = "Input")]
+    pub genome: Option<PathBuf>,
+
+    /// Contig lengths (`name size` per line, or a `.fai` index); no
+    /// statistics.
+    #[arg(long, value_name = "FILE", help_heading = "Input")]
+    pub chrom_sizes: Option<PathBuf>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Shores, shelves, merging and clustering.
+    #[command(flatten)]
+    pub annotation: AnnotationOpts,
+
+    /// Output format and destination.
+    #[command(flatten)]
+    pub output: OutputOpts,
+
+    /// Worker threads (0 = all logical cores).
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Performance"
+    )]
+    pub threads: usize,
 }
 
 /// `cpgisle stats`.

@@ -1,0 +1,27 @@
+---
+source: crates/cpgisle/tests/cli.rs
+expression: "detect(&[\"multi.fa\"], &args)"
+---
+track name="cpgisle" description="CpG islands (cpgisle ucsc)"
+chrA	0	458	opensea_000001	0	.	open_sea	.	.	458	0	0.3297	0.0000	.
+chrA	458	658	shelf_000001	0	.	shelf	north	cgi_000001	200	0	0.3100	0.0000	.
+chrA	658	808	shore_000001	0	.	shore	north	cgi_000001	150	0	0.4200	0.0000	.
+chrA	808	1296	cgi_000001	0	.	island	.	.	488	70	0.7213	1.1031	.
+chrA	1296	1446	shore_000002	0	.	shore	south	cgi_000001	150	0	0.3400	0.0000	.
+chrA	1446	1646	shelf_000002	0	.	shelf	south	cgi_000001	200	0	0.4050	0.0000	.
+chrA	1646	2000	opensea_000002	0	.	open_sea	.	.	354	0	0.3785	0.0000	.
+chrB	0	800	opensea_000003	0	.	open_sea	.	.	800	0	0.3750	0.0000	.
+chrC	0	50	opensea_000004	0	.	open_sea	.	.	50	0	0.3400	0.0000	.
+chrD	0	156	shelf_000003	0	.	shelf	north	cgi_000002	156	0	0.3462	0.0000	.
+chrD	156	306	shore_000003	0	.	shore	north	cgi_000002	150	0	0.3667	0.0000	.
+chrD	306	700	cgi_000002	0	.	island	.	.	394	50	0.7132	1.0047	.
+chrD	306	1891	cluster_000001	0	.	cluster	.	cgi_000002,cgi_000003	1585	109	0.5438	0.9373	.
+chrD	700	850	shore_000004	0	.	shore	south	cgi_000002	150	0	0.4000	0.0000	.
+chrD	850	1050	shelf_000004	0	.	shelf	south	cgi_000002	200	0	0.4200	0.0000	.
+chrD	1050	1151	opensea_000005	0	.	open_sea	.	.	101	0	0.2772	0.0000	.
+chrD	1151	1351	shelf_000005	0	.	shelf	north	cgi_000003	200	0	0.4000	0.0000	.
+chrD	1351	1501	shore_000005	0	.	shore	north	cgi_000003	150	0	0.3333	0.0000	.
+chrD	1501	1891	cgi_000003	0	.	island	.	.	390	59	0.7154	1.1828	.
+chrD	1891	2041	shore_000006	0	.	shore	south	cgi_000003	150	0	0.3867	0.0000	.
+chrD	2041	2241	shelf_000006	0	.	shelf	south	cgi_000003	200	0	0.3150	0.0000	.
+chrD	2241	2500	opensea_000006	0	.	open_sea	.	.	259	0	0.3398	0.0000	.
