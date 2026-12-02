@@ -324,6 +324,11 @@ pub struct TakaiJonesOpts {
     /// Minimum CpGs in a window (0 = no minimum).
     #[arg(long, value_name = "N", default_value_t = 7)]
     pub min_cpg: u64,
+
+    /// Join islands separated by fewer than BP bp when the joined region
+    /// still passes the thresholds (0 = never join).
+    #[arg(long, value_name = "BP", default_value_t = 100)]
+    pub join_gap: u64,
 }
 
 /// `cpgisle detect cpgcluster`.

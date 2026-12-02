@@ -326,7 +326,8 @@ pub struct TakaiJonesParams {
     pub criteria: Criteria,
     /// Minimum CpGs in a passing window (windows only, not whole islands).
     pub min_window_cpg: u64,
-    /// Islands separated by fewer bp than this are joined if the result passes.
+    /// Islands separated by fewer bp than this are joined if the result passes
+    /// (0 = never join).
     pub join_gap: u64,
 }
 

@@ -98,7 +98,8 @@ fn algorithm_help_lists_option_groups_and_defaults() {
         .success()
         .stdout(
             predicate::str::contains("[default: 500]")
-                .and(predicate::str::contains("[default: 0.55]")),
+                .and(predicate::str::contains("[default: 0.55]"))
+                .and(predicate::str::contains("--join-gap <BP>")),
         );
 }
 

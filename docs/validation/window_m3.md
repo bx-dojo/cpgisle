@@ -40,6 +40,24 @@ relate to other tools on real data.
 | EMBOSS (A) vs UCSC unmasked (B) | 2022 | 754 | 1 | 45.5% | 92.7% | 0.511 |
 | marceelrf/cpg takai (A) vs UCSC unmasked (B) | 729 | 754 | 0 | 83.8% | 56.9% | 0.447 |
 
+### `takai-jones --join-gap` sweep (chr21)
+
+The join rule (ALGORITHMS §2 step 6) is a cpgisle reading of the paper, so its
+gap is an option. `0` disables joining; `100` is the default and the published
+value.
+
+| comparison | n A | n B | exact | A hit by B | B hit by A | bp Jaccard |
+|---|---|---|---|---|---|---|
+| join-gap 0 vs UCSC | 344 | 754 | 0 | 97.7% | 35.7% | 0.493 |
+| join-gap 50 vs UCSC | 360 | 754 | 0 | 95.6% | 38.5% | 0.541 |
+| join-gap 100 vs UCSC | 365 | 754 | 0 | 95.9% | 39.5% | 0.549 |
+| join-gap 200 vs UCSC | 347 | 754 | 0 | 95.7% | 39.9% | 0.559 |
+| join-gap 500 vs UCSC | 336 | 754 | 0 | 95.8% | 40.5% | 0.563 |
+
+Joining lets short neighbours reach 500 bp (0 → 100: +21 islands) and, at larger
+gaps, merges islands (100 → 500: −29). Agreement with UCSC changes little.
+Reproduce with `JOIN_GAPS="0 50 100 200 500" scripts/validate_window.sh`.
+
 ## Reading
 - **`ggf` ⊇ EMBOSS**: 99.8% of EMBOSS islands lie inside `ggf` islands. EMBOSS's
   10-window averaging is stricter, so it reports fewer, shorter islands. Matching

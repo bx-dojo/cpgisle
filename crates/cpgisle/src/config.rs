@@ -129,8 +129,13 @@ impl AlgorithmParams {
                 p.min_length, p.criteria.min_gc, p.criteria.min_obs_exp, p.window, p.reevaluate
             ),
             Self::TakaiJones(p) => format!(
-                "min_length={} min_gc={} min_obs_exp={} window={} min_cpg={}",
-                p.min_length, p.criteria.min_gc, p.criteria.min_obs_exp, p.window, p.min_window_cpg
+                "min_length={} min_gc={} min_obs_exp={} window={} min_cpg={} join_gap={}",
+                p.min_length,
+                p.criteria.min_gc,
+                p.criteria.min_obs_exp,
+                p.window,
+                p.min_window_cpg,
+                p.join_gap
             ),
             Self::Cpgcluster(p) => format!(
                 "distance_percentile={} max_p_value={:e} stats_scope={}",
@@ -518,6 +523,7 @@ fn takai_jones_params(a: &TakaiJonesArgs, formula: ObsExpFormula) -> TakaiJonesP
             ..TakaiJonesParams::default().criteria
         },
         min_window_cpg: a.window.min_cpg,
+        join_gap: a.window.join_gap,
         ..TakaiJonesParams::default()
     }
 }
@@ -629,17 +635,23 @@ mod tests {
             g.provenance()
                 .contains("detect ggf min_length=200 min_gc=0.5 min_obs_exp=0.6 window=100")
         );
-        let t = cfg_for("takai-jones", &["--min-cpg", "0"]).unwrap();
+        let t = cfg_for("takai-jones", &["--min-cpg", "0", "--join-gap", "0"]).unwrap();
         assert_eq!(
             t.algorithm,
             AlgorithmParams::TakaiJones(TakaiJonesParams {
                 min_window_cpg: 0,
+                join_gap: 0,
                 ..TakaiJonesParams::default()
             })
         );
         assert!(t.provenance().contains(
-            "detect takai-jones min_length=500 min_gc=0.55 min_obs_exp=0.65 window=200 min_cpg=0"
+            "detect takai-jones min_length=500 min_gc=0.55 min_obs_exp=0.65 window=200 min_cpg=0 join_gap=0"
         ));
+        let t = cfg_for("takai-jones", &[]).unwrap();
+        assert_eq!(
+            t.algorithm,
+            AlgorithmParams::TakaiJones(TakaiJonesParams::default())
+        );
         assert!(cfg_for("takai-jones", &["--window", "1"]).is_err());
         let c = cfg_for("cpgcluster", &[]).unwrap();
         assert_eq!(

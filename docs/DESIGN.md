@@ -493,6 +493,7 @@ Algorithm             (only the selected algorithm's options)
                --min-score <INT> [0]  --segment-mode <rt|reset> [rt]
   ggf:         --window <BP> [200]  --reevaluate
   takai-jones: --window <BP> [200]  --min-cpg <N> [7]  (CpGs per window)
+               --join-gap <BP> [100]  (0 = never join)
   cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
                --stats-scope <contig|genome> [contig]
   hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]

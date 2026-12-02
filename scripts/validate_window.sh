@@ -10,7 +10,8 @@
 # Clean-room rule: oracles are only run, never read.
 # Prerequisites: scripts/fetch_validation_data.sh; EMBOSS on PATH (or
 # EMBOSS_BIN=dir); network for the marceelrf/cpg binary on first run.
-# Usage: scripts/validate_window.sh [CHROM]   (default: chr21)
+# Usage: [JOIN_GAPS="0 50 100 200 500"] scripts/validate_window.sh [CHROM]   (default: chr21)
+# JOIN_GAPS: takai-jones --join-gap values for the sweep at the end.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -60,3 +61,14 @@ echo
 "${CMP[@]}" "takai-jones (A) vs UCSC unmasked (B)" "$c.tj.bed" "$c.ucsc.bed"
 "${CMP[@]}" "EMBOSS (A) vs UCSC unmasked (B)" "$c.emboss.bed" "$c.ucsc.bed"
 "${CMP[@]}" "marceelrf/cpg takai (A) vs UCSC unmasked (B)" "$c.cpg_takai.bed" "$c.ucsc.bed"
+
+echo
+echo "## takai-jones --join-gap sweep ($c)"
+echo
+first=1
+for gap in ${JOIN_GAPS:-0 50 100 200 500}; do
+    "$BIN" detect takai-jones -q "$c.fa" --join-gap "$gap" -o "$c.tj_gap$gap.bed"
+    flag=()
+    [ "$first" = 1 ] && flag=(--header) && first=0
+    "${CMP[@]}" "takai-jones --join-gap $gap (A) vs UCSC unmasked (B)" "$c.tj_gap$gap.bed" "$c.ucsc.bed" "${flag[@]}"
+done

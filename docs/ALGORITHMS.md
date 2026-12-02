@@ -117,9 +117,9 @@ alone. `W` = window length (200).
    at once. Drop it if it gets shorter than `W`.
 5. Resume step 1 at `j+W` (the untrimmed end) — *cpgisle choice, not stated*.
 6. (I, J) Left to right, join an island to the previous one when the gap
-   between them is `< 100` bp ("separated by less than 100 bp") and the joined
-   region passes ("recalculated to remain within the criteria"); otherwise keep
-   them apart — *cpgisle reading of J*. Joined islands can join further.
+   between them is `< join_gap` bp (default 100: "separated by less than
+   100 bp") and the joined region passes ("recalculated to remain within the
+   criteria"); otherwise keep them apart — *cpgisle reading of J*. Joined islands can join further.
 7. Keep islands with length `≥ min_length` (500).
 
 ### Defaults
@@ -135,8 +135,9 @@ Sources (§7): Takai & Jones 2002 abstract — "Regions of DNA of greater than
 CpG in excess of 0.6" (the 1987 full text is not openly accessible).
 
 Every value is an option (`--min-length`, `--min-gc`, `--min-obs-exp`, `--window`,
-and `--min-cpg` for `takai-jones`); the comparisons are fixed per algorithm, as
-published. The 100-bp joining gap is fixed.
+and `--min-cpg` and `--join-gap` for `takai-jones`); the comparisons are fixed
+per algorithm, as published. `--join-gap 0` disables joining (decision
+2026-12-02: the join rule is a cpgisle reading, so its gap is tunable).
 
 ### Validation (M3)
 Both procedures are property-tested against brute-force implementations of the
@@ -292,7 +293,7 @@ coordinates instead.
 | UCSC GC comparison (≥ vs >) | **resolved** 2026-11-30 | Effectively `>`: all 9 genome-wide segments with GC exactly 50% are absent from both tables (contradicts the track text "50% or greater"). |
 | UCSC obs/exp precision | **resolved** 2026-11-30 | UCSC uses single precision, `cpg / ((c·g)/length)`, for both the filter (3 islands at exact ratio 0.6 kept) and the published column. cpgisle deliberately uses the exact ratio instead (decision 2026-11-30). Whole-genome effect: those 3 islands are not reported; `obsExp` differs at the 2nd decimal on 27 of 85,623 rows. All other islands match exactly (`docs/validation/ucsc_m1.md`). |
 | `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`. cpgisle writes the true count and the exact `obsExp` (no emulation of UCSC artefacts). Verified on all 3015 chr21/chr22 rows. |
-| Takai–Jones procedure steps/constants | **resolved** 2026-12-01 | Methods + Fig. 1 legend read on PMC (PMC122594): steps A–J as in §2 (legend has no step F); extra window condition "at least seven CpGs in these 200 bp" (`--min-cpg`, default 7, decision 2026-12-01); joining gap "less than 100 bp". Not stated, so cpgisle choices: scan resumes at the untrimmed island end; trimming stops below `W` bp; a joined island that fails the criteria is not joined. O/E is not defined in the paper → the GGF formula (DESIGN §5). |
+| Takai–Jones procedure steps/constants | **resolved** 2026-12-01 | Methods + Fig. 1 legend read on PMC (PMC122594): steps A–J as in §2 (legend has no step F); extra window condition "at least seven CpGs in these 200 bp" (`--min-cpg`, default 7, decision 2026-12-01); joining gap "less than 100 bp" (`--join-gap`, default 100, decision 2026-12-02). Not stated, so cpgisle choices: scan resumes at the untrimmed island end; trimming stops below `W` bp; a joined island that fails the criteria is not joined. O/E is not defined in the paper → the GGF formula (DESIGN §5). |
 | Takai–Jones length comparison | **resolved** 2026-12-01 | `≥ 500`: the Results text says "≥ 500 bp"; the Abstract's "greater than 500 bp" is prose (decision 2026-12-01). GC `≥ 55%` and O/E `≥ 0.65` are the same in both. |
 | `ggf` comparison operators | **resolved** 2026-11-30 | `≥` 200 bp ("a 200-bp stretch"), `≥` 50% GC ("a C+G content of 50%"), `>` 0.6 O/E ("in excess of 0.6") — wording as quoted in the Takai & Jones 2002 abstract; the 1987 full text is subscription-only. |
 | CpGcluster distance definition | **resolved** 2026-11-30 | Hackenberg et al. 2006, eq. 2: `d_i = x_{i+1} − x_i − 1` with `x` the positions of the C's (CGCG → 1). |
