@@ -1,5 +1,6 @@
 //! Sequence input (DESIGN §9).
 
+pub mod bed;
 pub mod fasta;
 pub mod sniff;
 

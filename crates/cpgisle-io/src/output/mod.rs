@@ -11,7 +11,7 @@ pub mod ucsc;
 
 use std::io::{self, Write};
 
-use cpgisle_core::region::{Feature, FeatureLabels};
+use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels};
 
 /// Output format (`--format`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -22,6 +22,29 @@ pub enum OutputFormat {
     Ucsc,
     /// Tab-separated, all fields, with header.
     Tsv,
+}
+
+impl OutputFormat {
+    /// File extension used with `--prefix`.
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Bed => "bed",
+            Self::Ucsc => "txt",
+            Self::Tsv => "tsv",
+        }
+    }
+}
+
+/// File name part of a feature kind with `--prefix` (`P.<part>.<ext>`):
+/// `islands`, `shores`, `shelves`, `opensea`, `clusters`.
+pub fn kind_file_part(kind: FeatureKind) -> &'static str {
+    match kind {
+        FeatureKind::Island => "islands",
+        FeatureKind::Shore => "shores",
+        FeatureKind::Shelf => "shelves",
+        FeatureKind::OpenSea => "opensea",
+        FeatureKind::Cluster => "clusters",
+    }
 }
 
 /// Options shared by the writers.
@@ -72,6 +95,106 @@ pub fn new_writer<'a, W: Write + 'a>(
         OutputFormat::Bed => Box::new(bed::BedWriter::new(out, opts)),
         OutputFormat::Ucsc => Box::new(ucsc::UcscWriter::new(out)),
         OutputFormat::Tsv => Box::new(tsv::TsvWriter::new(out, opts)),
+    }
+}
+
+/// Writes each feature kind to its own writer (`--prefix`). Features of a
+/// kind without a writer are an error in debug builds and dropped otherwise.
+pub struct SplitWriter<'a> {
+    parts: Vec<(FeatureKind, Box<dyn FeatureWriter + 'a>)>,
+}
+
+impl<'a> SplitWriter<'a> {
+    /// One writer per kind.
+    pub fn new(parts: Vec<(FeatureKind, Box<dyn FeatureWriter + 'a>)>) -> Self {
+        Self { parts }
+    }
+}
+
+impl FeatureWriter for SplitWriter<'_> {
+    fn begin(&mut self) -> io::Result<()> {
+        self.parts.iter_mut().try_for_each(|(_, w)| w.begin())
+    }
+
+    fn write_contig(
+        &mut self,
+        chrom: &str,
+        features: &[Feature],
+        labels: &[FeatureLabels],
+    ) -> io::Result<()> {
+        debug_assert!(
+            features
+                .iter()
+                .all(|f| self.parts.iter().any(|(k, _)| *k == f.kind)),
+            "feature kind without a writer"
+        );
+        for (kind, w) in &mut self.parts {
+            let (f, l): (Vec<Feature>, Vec<FeatureLabels>) = features
+                .iter()
+                .zip(labels)
+                .filter(|(f, _)| f.kind == *kind)
+                .map(|(f, l)| (f.clone(), l.clone()))
+                .unzip();
+            if !f.is_empty() {
+                w.write_contig(chrom, &f, &l)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish(&mut self) -> io::Result<()> {
+        self.parts.iter_mut().try_for_each(|(_, w)| w.finish())
+    }
+}
+
+#[cfg(test)]
+mod split_tests {
+    use cpgisle_core::region::{FeatureKind, IdAssigner};
+
+    use super::testdata::contigs;
+    use super::{FeatureWriter, OutputFormat, SplitWriter, WriterOptions, new_writer};
+
+    #[test]
+    fn split_output_equals_filtered_single_stream() {
+        let kinds = [
+            FeatureKind::Island,
+            FeatureKind::Shore,
+            FeatureKind::Shelf,
+            FeatureKind::Cluster,
+        ];
+        let mut bufs: Vec<Vec<u8>> = vec![Vec::new(); kinds.len()];
+        {
+            let parts = kinds
+                .iter()
+                .zip(bufs.iter_mut())
+                .map(|(&k, b)| {
+                    (
+                        k,
+                        new_writer(OutputFormat::Bed, WriterOptions::default(), b),
+                    )
+                })
+                .collect();
+            let mut w = SplitWriter::new(parts);
+            let mut ids = IdAssigner::new();
+            w.begin().unwrap();
+            for (chrom, feats) in contigs() {
+                let labels = ids.assign(&feats);
+                w.write_contig(chrom, &feats, &labels).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        let whole = super::testdata::render(OutputFormat::Bed, WriterOptions::default());
+        for (k, b) in kinds.iter().zip(&bufs) {
+            let part = String::from_utf8(b.clone()).unwrap();
+            let prefix = format!("\t{}_", k.id_prefix());
+            let expected: String = whole
+                .lines()
+                .filter(|l| l.contains(&prefix))
+                .flat_map(|l| [l, "\n"])
+                .collect();
+            assert_eq!(part, expected, "{k:?}");
+            assert!(!part.is_empty(), "{k:?}");
+        }
     }
 }
 
