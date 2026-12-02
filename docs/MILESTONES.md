@@ -73,16 +73,25 @@ reader-bound (detection fully overlapped from 4 threads). See
 ---
 
 ## M3 — More detectors
-- [ ] Incremental window engine + brute-force cross-check
-- [ ] Window detectors `ggf` (union procedure) and `takai-jones`, sharing the window engine
-- [ ] Genome-stats pre-pass (DESIGN §8.3) with mergeable `GenomeStats` / `DistanceHistogram`
-- [ ] `cpgcluster` detector with p-values (`statrs`), `--stats-scope`
-- [ ] `stats` subcommand (per-contig composition)
-- [ ] Validation: window vs EMBOSS `newcpgreport` / `marceelrf/cpg`; cpgcluster vs CpGislandDB hg38
-- [ ] Resolve Takai–Jones and CpGcluster [VERIFY] items
+- [x] Incremental window engine + brute-force cross-check
+- [x] Window detectors `ggf` (union procedure) and `takai-jones`, sharing the window engine
+- [x] Genome-stats pre-pass (DESIGN §8.3) with mergeable `GenomeStats` / `DistanceHistogram`
+- [x] `cpgcluster` detector with p-values (`statrs`), `--stats-scope`
+- [x] `stats` subcommand (per-contig composition)
+- [x] Validation: window vs EMBOSS `newcpgreport` / `marceelrf/cpg`; cpgcluster vs the
+  authors' `CpGcluster.pl` (run locally instead of CpGislandDB: same program, exact coordinates)
+- [x] Resolve Takai–Jones and CpGcluster [VERIFY] items
 
 **Acceptance:** each detector has unit + property tests; validation reports
 committed under `docs/validation/`.
+*Status (2026-12-01):* met. `cpgcluster` is **exact** vs `CpGcluster.pl` on
+chr21+chr22 (5657/5657 clusters, CpG counts identical, p-values within the
+oracle's 3-digit rounding; `docs/validation/cpgcluster_m3.md`). `ggf` and
+`takai-jones` match brute-force references in property tests; the oracles
+implement different procedures, so `docs/validation/window_m3.md` reports overlap
+(99.8% of EMBOSS islands inside `ggf`; 99.7% of `takai-jones` islands overlap
+marceelrf `takai`) and explains each difference. Decisions 2026-12-01: CpGcluster
+`d ≤ d_t`; Takai–Jones `--min-cpg 7`, length `≥ 500`; `stats` layout (DESIGN §10.9).
 
 ---
 

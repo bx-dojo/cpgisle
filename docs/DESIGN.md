@@ -293,8 +293,8 @@ reader thread ──(bounded channel, cap = 1)──▶ rayon workers (par_bridg
   reorders by input order.
 
 ### 8.3 Genome-stats pre-pass
-Only when `detector.needs_genome_stats()` and `--stats-scope genome` (default for
-CpGcluster). Random-access input: parallel pass over contigs. Sequential input:
+Only when `detector.needs_genome_stats()`, i.e. `cpgcluster --stats-scope genome`
+(the default is `contig`, as in the paper). Random-access input: parallel pass over contigs. Sequential input:
 read the file twice (gz re-decompression cost is acceptable); for stdin, error out
 with a hint to use `--stats-scope contig`.
 
@@ -435,6 +435,22 @@ output path, so output stays byte-identical across them (invariant 6).
 
 ---
 
+### 10.9 `stats` table (`cpgisle stats`; decided 2026-12-01)
+```
+## <provenance>
+#chrom length acgt n c g cpg gc_fraction cpg_fraction obs_exp cpg_median_distance
+chr21  46709983 40088619 6621364 8185244 8226381 462299 0.4094 0.0115 0.2752 35
+…
+#total <same columns over all selected contigs>
+```
+One row per selected contig, in input order, then a `#total` comment line.
+`acgt = length − n`; `gc_fraction`, `cpg_fraction` and `obs_exp` are computed
+over the ACGT bases (unlike island statistics, which include N in the length),
+so assembly gaps do not dilute them. `cpg_median_distance` is the median
+distance between neighbouring CpGs (CpGcluster's default threshold, ALGORITHMS
+§3). Fractions have 4 decimals; a whole-number median has none. Undefined
+values (no ACGT bases, fewer than two CpGs) are `.`.
+
 ## 11. CLI
 
 ```
@@ -442,7 +458,8 @@ cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional ann
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
                                          # (stats need --genome; clipping needs sizes)
-cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table
+cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table (§10.9)
+                 Statistics/Sequence options as `detect`; -o <PATH|->, --no-header, -t <N>
 cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/TSV
                  --window <BP> --step <BP> --metric <gc,obs-exp,cpg-density,cpg-count>
 cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
@@ -459,8 +476,8 @@ lists only the options that apply.
 | algorithm | method (defaults) | comparisons |
 |---|---|---|
 | `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
-| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `>` GC, `>` O/E **[VERIFY]** |
-| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `≥` all |
+| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `≥` GC, `>` O/E |
+| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65, ≥ 7 CpGs per window | `≥` length, `≥` GC, `≥` O/E |
 | `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
 | `hmm` | two-state HMM (M7) | — |
 
@@ -475,9 +492,10 @@ Algorithm             (only the selected algorithm's options)
   ucsc:        --cg-score <INT> [17]  --non-cg-score <INT> [-1]
                --min-score <INT> [0]  --segment-mode <rt|reset> [rt]
   ggf:         --window <BP> [200]  --reevaluate
-  takai-jones: --window <BP> [200]
+  takai-jones: --window <BP> [200]  --min-cpg <N> [7]  (CpGs per window)
+               --join-gap <BP> [100]  (0 = never join)
   cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
-               --stats-scope <genome|contig> [genome]
+               --stats-scope <contig|genome> [contig]
   hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]
                --min-post <P> [0.5]  --break-n <BP> [1000]  --track <PATH> (bedGraph)
 Statistics

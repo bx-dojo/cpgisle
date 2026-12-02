@@ -5,8 +5,8 @@
 //! dinucleotide scores +17 for CG and −1 otherwise, maximally scoring segments
 //! are identified, and a segment is kept if GC > 50%, length > 200 bp and
 //! obs/exp > 0.6 (Gardiner-Garden & Frommer, J Mol Biol 1987). The text says
-//! "GC content of 50% or greater"; we follow Gardiner-Garden & Frommer's
-//! "greater than 50%", which is also what the published hg38 tables do. All
+//! "GC content of 50% or greater"; we follow the published hg38 tables, which
+//! reject every segment with exactly 50% (strict `>`). All
 //! ratios are evaluated exactly (no single-precision emulation; ALGORITHMS §1,
 //! §7). Maximal
 //! segments are found with the linear-time algorithm of Ruzzo & Tompa,

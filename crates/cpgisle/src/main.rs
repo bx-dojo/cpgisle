@@ -14,7 +14,7 @@ use clap::{CommandFactory, Parser};
 use tracing::Level;
 
 use crate::cli::{Cli, Command, GeneralOpts};
-use crate::config::RunConfig;
+use crate::config::{RunConfig, StatsConfig};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -28,6 +28,10 @@ fn main() -> ExitCode {
             cfg.progress = cli.general.progress;
             run::detect(&cfg)
         }
+        Command::Stats(args) => match StatsConfig::from_args(args) {
+            Ok(cfg) => run::stats(&cfg),
+            Err(e) => Cli::command().error(e.kind, e.msg).exit(),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

@@ -5,14 +5,23 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
-use cpgisle_core::detect::ucsc::{SegmentMode, UcscParams};
+use cpgisle_core::CoreError;
+use cpgisle_core::detect::Detector;
+use cpgisle_core::detect::cpgcluster::{CpgclusterDetector, CpgclusterParams, StatsScope};
+use cpgisle_core::detect::ucsc::{SegmentMode, UcscDetector, UcscParams};
+use cpgisle_core::detect::window::{
+    Comparison, Criteria, GgfDetector, GgfParams, TakaiJonesDetector, TakaiJonesParams,
+};
 use cpgisle_core::seq::MaskPolicy;
 use cpgisle_core::stats::ObsExpFormula;
 use cpgisle_io::input::InputFormat;
 use cpgisle_io::output::{OutputFormat, WriterOptions};
 use regex::Regex;
 
-use crate::cli::{self, CommonArgs, DetectAlgorithm, UcscArgs};
+use crate::cli::{
+    self, CommonArgs, CpgclusterArgs, DetectAlgorithm, GgfArgs, SequenceOpts, StatsArgs,
+    TakaiJonesArgs, UcscArgs,
+};
 
 /// A usage error, reported like clap's own errors (exit code 2).
 #[derive(Debug)]
@@ -61,6 +70,86 @@ pub struct ContigSelection {
     pub min_length: u64,
 }
 
+/// The selected algorithm and its parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AlgorithmParams {
+    /// `detect ucsc`.
+    Ucsc(UcscParams),
+    /// `detect ggf`.
+    Ggf(GgfParams),
+    /// `detect takai-jones`.
+    TakaiJones(TakaiJonesParams),
+    /// `detect cpgcluster`.
+    Cpgcluster(CpgclusterParams),
+}
+
+impl AlgorithmParams {
+    /// Subcommand name.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Ucsc(_) => "ucsc",
+            Self::Ggf(_) => "ggf",
+            Self::TakaiJones(_) => "takai-jones",
+            Self::Cpgcluster(_) => "cpgcluster",
+        }
+    }
+
+    /// Build the detector.
+    ///
+    /// # Errors
+    /// If a parameter is out of range.
+    pub fn detector(&self) -> Result<Box<dyn Detector>, CoreError> {
+        Ok(match *self {
+            Self::Ucsc(p) => Box::new(UcscDetector::new(p)?),
+            Self::Ggf(p) => Box::new(GgfDetector::new(p)?),
+            Self::TakaiJones(p) => Box::new(TakaiJonesDetector::new(p)?),
+            Self::Cpgcluster(p) => Box::new(CpgclusterDetector::new(p)?),
+        })
+    }
+
+    /// `key=value` list of the parameters, for the provenance line.
+    fn describe(&self) -> String {
+        match self {
+            Self::Ucsc(p) => format!(
+                "min_length={} min_gc={} min_obs_exp={} cg_score={} non_cg_score={} \
+                 min_score={} segment_mode={}",
+                p.min_length,
+                p.min_gc,
+                p.min_obs_exp,
+                p.cg_score,
+                p.non_cg_score,
+                p.min_score,
+                match p.segment_mode {
+                    SegmentMode::RuzzoTompa => "rt",
+                    SegmentMode::Reset => "reset",
+                },
+            ),
+            Self::Ggf(p) => format!(
+                "min_length={} min_gc={} min_obs_exp={} window={} reevaluate={}",
+                p.min_length, p.criteria.min_gc, p.criteria.min_obs_exp, p.window, p.reevaluate
+            ),
+            Self::TakaiJones(p) => format!(
+                "min_length={} min_gc={} min_obs_exp={} window={} min_cpg={} join_gap={}",
+                p.min_length,
+                p.criteria.min_gc,
+                p.criteria.min_obs_exp,
+                p.window,
+                p.min_window_cpg,
+                p.join_gap
+            ),
+            Self::Cpgcluster(p) => format!(
+                "distance_percentile={} max_p_value={:e} stats_scope={}",
+                p.distance_percentile,
+                p.max_p_value,
+                match p.scope {
+                    StatsScope::Contig => "contig",
+                    StatsScope::Genome => "genome",
+                },
+            ),
+        }
+    }
+}
+
 /// Validated configuration of a `detect` run.
 #[derive(Debug, Clone)]
 pub struct RunConfig {
@@ -72,8 +161,8 @@ pub struct RunConfig {
     pub mask: MaskPolicy,
     /// Contig selection.
     pub selection: ContigSelection,
-    /// `ucsc` detector parameters.
-    pub ucsc: UcscParams,
+    /// Algorithm and parameters.
+    pub algorithm: AlgorithmParams,
     /// Obs/exp formula for reported statistics.
     pub formula: ObsExpFormula,
     /// Output path; `None` = stdout.
@@ -95,15 +184,13 @@ impl RunConfig {
     /// On invalid or not-yet-supported option combinations.
     pub fn from_detect(alg: &DetectAlgorithm) -> Result<Self, UsageError> {
         let c = alg.common();
-        let a = match alg {
-            DetectAlgorithm::Ucsc(a) => a,
-            DetectAlgorithm::Ggf(_)
-            | DetectAlgorithm::TakaiJones(_)
-            | DetectAlgorithm::Cpgcluster(_) => {
-                return Err(UsageError::unsupported(format!(
-                    "`detect {}` is not implemented yet (planned for M3)",
-                    alg.name()
-                )));
+        let formula = obs_exp_formula(c.statistics.obs_exp_formula);
+        let algorithm = match alg {
+            DetectAlgorithm::Ucsc(a) => AlgorithmParams::Ucsc(ucsc_params(a, formula)),
+            DetectAlgorithm::Ggf(a) => AlgorithmParams::Ggf(ggf_params(a, formula)),
+            DetectAlgorithm::Cpgcluster(a) => AlgorithmParams::Cpgcluster(cpgcluster_params(a)?),
+            DetectAlgorithm::TakaiJones(a) => {
+                AlgorithmParams::TakaiJones(takai_jones_params(a, formula))
             }
             DetectAlgorithm::Hmm(_) => {
                 return Err(UsageError::unsupported(
@@ -111,32 +198,24 @@ impl RunConfig {
                 ));
             }
         };
+        // Parameter ranges are checked by the detector; surface them as usage errors.
+        algorithm
+            .detector()
+            .map_err(|e| UsageError::invalid(e.to_string()))?;
         check_implemented(c)?;
         let (format, output) = output_target(c)?;
-        let formula = match c.statistics.obs_exp_formula {
-            cli::ObsExpFormula::Ggf => ObsExpFormula::Ggf,
-            cli::ObsExpFormula::Saxonov => ObsExpFormula::Saxonov,
-        };
-        let ucsc = ucsc_params(a, formula)?;
         let s = &c.sequence;
         let o = &c.output;
-        let mask = match s.mask {
-            cli::MaskPolicy::None => MaskPolicy::Ignore,
-            cli::MaskPolicy::Soft => MaskPolicy::SoftToN,
-        };
-        let selection = contig_selection(c)?;
-        let input_format = match s.input_format {
-            cli::InputFormat::Auto => InputFormat::Auto,
-            cli::InputFormat::Fasta => InputFormat::Fasta,
-            cli::InputFormat::TwoBit => InputFormat::TwoBit,
-        };
+        let mask = mask_policy(s);
+        let selection = contig_selection(s)?;
+        let input_format = input_format(s);
 
         let mut cfg = Self {
             inputs: c.inputs.clone(),
             input_format,
             mask,
             selection,
-            ucsc,
+            algorithm,
             formula,
             output,
             format,
@@ -144,7 +223,10 @@ impl RunConfig {
                 bed_extra: o.bed_extra,
                 provenance: None,
                 track_line: o.track_line.then(|| {
-                    "track name=\"cpgisle\" description=\"CpG islands (cpgisle ucsc)\"".to_owned()
+                    format!(
+                        "track name=\"cpgisle\" description=\"CpG islands (cpgisle {})\"",
+                        alg.name()
+                    )
                 }),
             },
             threads: c.performance.threads,
@@ -160,47 +242,125 @@ impl RunConfig {
     /// options (threads, chunk size) and the output path are excluded so the
     /// output is byte-identical across them (invariant 6).
     pub fn provenance(&self) -> String {
-        let p = &self.ucsc;
-        let mut s = format!("cpgisle {} detect ucsc", env!("CARGO_PKG_VERSION"));
-        let _ = write!(
-            s,
-            " min_length={} min_gc={} min_obs_exp={} cg_score={} non_cg_score={} min_score={} \
-             segment_mode={} obs_exp_formula={} mask={} inputs=",
-            p.min_length,
-            p.min_gc,
-            p.min_obs_exp,
-            p.cg_score,
-            p.non_cg_score,
-            p.min_score,
-            match p.segment_mode {
-                SegmentMode::RuzzoTompa => "rt",
-                SegmentMode::Reset => "reset",
-            },
-            match self.formula {
-                ObsExpFormula::Ggf => "ggf",
-                ObsExpFormula::Saxonov => "saxonov",
-            },
-            match self.mask {
-                MaskPolicy::Ignore => "none",
-                MaskPolicy::SoftToN => "soft",
-            },
+        let mut s = format!(
+            "cpgisle {} detect {} {}",
+            env!("CARGO_PKG_VERSION"),
+            self.algorithm.name(),
+            self.algorithm.describe()
         );
-        let names: Vec<String> = self.inputs.iter().map(|p| basename(p)).collect();
-        s.push_str(&names.join(","));
-        let sel = &self.selection;
-        if let Some(list) = &sel.names {
-            let _ = write!(s, " contigs={}", list.join(","));
-        }
-        if let Some(path) = &sel.names_file {
-            let _ = write!(s, " contigs_file={}", basename(path));
-        }
-        if let Some(re) = &sel.exclude {
-            let _ = write!(s, " exclude_regex={}", re.as_str());
-        }
-        if sel.min_length > 0 {
-            let _ = write!(s, " min_contig_length={}", sel.min_length);
-        }
+        describe_inputs(
+            &mut s,
+            self.formula,
+            self.mask,
+            &self.inputs,
+            &self.selection,
+        );
         s
+    }
+}
+
+/// Validated configuration of a `stats` run.
+#[derive(Debug, Clone)]
+pub struct StatsConfig {
+    /// Input files (`-` = stdin).
+    pub inputs: Vec<PathBuf>,
+    /// Input format.
+    pub input_format: InputFormat,
+    /// Soft-mask policy.
+    pub mask: MaskPolicy,
+    /// Contig selection.
+    pub selection: ContigSelection,
+    /// Obs/exp formula.
+    pub formula: ObsExpFormula,
+    /// Output path; `None` = stdout.
+    pub output: Option<PathBuf>,
+    /// Provenance line; `None` with `--no-header`.
+    pub provenance: Option<String>,
+    /// Worker threads (0 = all cores).
+    pub threads: usize,
+}
+
+impl StatsConfig {
+    /// Validate the arguments of `cpgisle stats`.
+    ///
+    /// # Errors
+    /// On invalid or not-yet-supported options.
+    pub fn from_args(a: &StatsArgs) -> Result<Self, UsageError> {
+        check_stdin(&a.inputs)?;
+        let mut cfg = Self {
+            inputs: a.inputs.clone(),
+            input_format: input_format(&a.sequence),
+            mask: mask_policy(&a.sequence),
+            selection: contig_selection(&a.sequence)?,
+            formula: obs_exp_formula(a.statistics.obs_exp_formula),
+            output: output_path(a.output.as_ref())?,
+            provenance: None,
+            threads: a.threads,
+        };
+        if !a.no_header {
+            let mut s = format!("cpgisle {} stats", env!("CARGO_PKG_VERSION"));
+            describe_inputs(&mut s, cfg.formula, cfg.mask, &cfg.inputs, &cfg.selection);
+            cfg.provenance = Some(s);
+        }
+        Ok(cfg)
+    }
+}
+
+/// Provenance: statistics, masking, inputs and contig selection.
+fn describe_inputs(
+    s: &mut String,
+    formula: ObsExpFormula,
+    mask: MaskPolicy,
+    inputs: &[PathBuf],
+    sel: &ContigSelection,
+) {
+    let _ = write!(
+        s,
+        " obs_exp_formula={} mask={} inputs=",
+        match formula {
+            ObsExpFormula::Ggf => "ggf",
+            ObsExpFormula::Saxonov => "saxonov",
+        },
+        match mask {
+            MaskPolicy::Ignore => "none",
+            MaskPolicy::SoftToN => "soft",
+        },
+    );
+    let names: Vec<String> = inputs.iter().map(|p| basename(p)).collect();
+    s.push_str(&names.join(","));
+    if let Some(list) = &sel.names {
+        let _ = write!(s, " contigs={}", list.join(","));
+    }
+    if let Some(path) = &sel.names_file {
+        let _ = write!(s, " contigs_file={}", basename(path));
+    }
+    if let Some(re) = &sel.exclude {
+        let _ = write!(s, " exclude_regex={}", re.as_str());
+    }
+    if sel.min_length > 0 {
+        let _ = write!(s, " min_contig_length={}", sel.min_length);
+    }
+}
+
+fn obs_exp_formula(f: cli::ObsExpFormula) -> ObsExpFormula {
+    match f {
+        cli::ObsExpFormula::Ggf => ObsExpFormula::Ggf,
+        cli::ObsExpFormula::Saxonov => ObsExpFormula::Saxonov,
+    }
+}
+
+fn mask_policy(s: &SequenceOpts) -> MaskPolicy {
+    match s.mask {
+        cli::MaskPolicy::None => MaskPolicy::Ignore,
+        cli::MaskPolicy::Soft => MaskPolicy::SoftToN,
+    }
+}
+
+fn input_format(s: &SequenceOpts) -> InputFormat {
+    match s.input_format {
+        cli::InputFormat::Auto => InputFormat::Auto,
+        cli::InputFormat::Fasta => InputFormat::Fasta,
+        cli::InputFormat::TwoBit => InputFormat::TwoBit,
     }
 }
 
@@ -213,8 +373,7 @@ fn basename(p: &Path) -> String {
 
 /// Contig selection options; the regular expression is compiled here so a
 /// bad pattern is a usage error.
-fn contig_selection(c: &CommonArgs) -> Result<ContigSelection, UsageError> {
-    let s = &c.sequence;
+fn contig_selection(s: &SequenceOpts) -> Result<ContigSelection, UsageError> {
     let exclude = s
         .exclude_regex
         .as_deref()
@@ -285,7 +444,14 @@ fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
             "--bed-extra and --track-line only apply to -f bed",
         ));
     }
-    let output = o.output.clone().filter(|p| p.as_os_str() != "-");
+    let output = output_path(o.output.as_ref())?;
+    check_stdin(&c.inputs)?;
+    Ok((format, output))
+}
+
+/// `-o`: `-` is stdout; bgzip output comes in M5.
+fn output_path(path: Option<&PathBuf>) -> Result<Option<PathBuf>, UsageError> {
+    let output = path.filter(|p| p.as_os_str() != "-").cloned();
     if output
         .as_deref()
         .and_then(Path::extension)
@@ -295,19 +461,23 @@ fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
             "bgzip output (.gz) is not implemented yet (planned for M5)",
         ));
     }
-    if c.inputs.iter().filter(|p| p.as_os_str() == "-").count() > 1 {
+    Ok(output)
+}
+
+fn check_stdin(inputs: &[PathBuf]) -> Result<(), UsageError> {
+    if inputs.iter().filter(|p| p.as_os_str() == "-").count() > 1 {
         return Err(UsageError::invalid(
             "standard input (-) can be read only once",
         ));
     }
-    Ok((format, output))
+    Ok(())
 }
 
-/// `ucsc` detector parameters, with ranges checked.
-fn ucsc_params(a: &UcscArgs, formula: ObsExpFormula) -> Result<UcscParams, UsageError> {
+/// `ucsc` detector parameters.
+fn ucsc_params(a: &UcscArgs, formula: ObsExpFormula) -> UcscParams {
     let t = a.thresholds.values();
     let u = &a.ucsc;
-    let ucsc = UcscParams {
+    UcscParams {
         cg_score: u.cg_score,
         non_cg_score: u.non_cg_score,
         min_score: u.min_score,
@@ -319,11 +489,64 @@ fn ucsc_params(a: &UcscArgs, formula: ObsExpFormula) -> Result<UcscParams, Usage
         min_gc: t.min_gc,
         min_obs_exp: t.min_obs_exp,
         formula,
+    }
+}
+
+/// `ggf` detector parameters (comparisons as published; ALGORITHMS §2).
+fn ggf_params(a: &GgfArgs, formula: ObsExpFormula) -> GgfParams {
+    let t = a.thresholds.values();
+    GgfParams {
+        window: a.window.window,
+        min_length: t.min_length,
+        length_cmp: Comparison::AtLeast,
+        criteria: Criteria {
+            min_gc: t.min_gc,
+            gc_cmp: Comparison::AtLeast,
+            min_obs_exp: t.min_obs_exp,
+            obs_exp_cmp: Comparison::Greater,
+            formula,
+        },
+        reevaluate: a.window.reevaluate,
+    }
+}
+
+/// `takai-jones` detector parameters (comparisons as published; ALGORITHMS §2).
+fn takai_jones_params(a: &TakaiJonesArgs, formula: ObsExpFormula) -> TakaiJonesParams {
+    let t = a.thresholds.values();
+    TakaiJonesParams {
+        window: a.window.window,
+        min_length: t.min_length,
+        criteria: Criteria {
+            min_gc: t.min_gc,
+            min_obs_exp: t.min_obs_exp,
+            formula,
+            ..TakaiJonesParams::default().criteria
+        },
+        min_window_cpg: a.window.min_cpg,
+        join_gap: a.window.join_gap,
+        ..TakaiJonesParams::default()
+    }
+}
+
+/// `cpgcluster` detector parameters. Genome-scope statistics need a second
+/// pass over the input, which standard input cannot provide.
+fn cpgcluster_params(a: &CpgclusterArgs) -> Result<CpgclusterParams, UsageError> {
+    let o = &a.cluster;
+    let scope = match o.stats_scope {
+        cli::StatsScope::Contig => StatsScope::Contig,
+        cli::StatsScope::Genome => StatsScope::Genome,
     };
-    // Parameter ranges are checked by the detector; surface them as usage errors.
-    cpgisle_core::detect::ucsc::UcscDetector::new(ucsc)
-        .map_err(|e| UsageError::invalid(e.to_string()))?;
-    Ok(ucsc)
+    if scope == StatsScope::Genome && a.common.inputs.iter().any(|p| p.as_os_str() == "-") {
+        return Err(UsageError::conflict(
+            "--stats-scope genome reads the input twice and cannot be used with standard \
+             input (-); use a file or --stats-scope contig",
+        ));
+    }
+    Ok(CpgclusterParams {
+        distance_percentile: o.distance_percentile,
+        max_p_value: o.max_p_value,
+        scope,
+    })
 }
 
 #[cfg(test)]
@@ -336,7 +559,9 @@ mod tests {
         let mut v = vec!["cpgisle", "detect", algorithm];
         v.extend_from_slice(args);
         v.push("in.fa");
-        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command;
+        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command else {
+            unreachable!("parsed `detect`")
+        };
         RunConfig::from_detect(&algorithm)
     }
 
@@ -347,7 +572,7 @@ mod tests {
     #[test]
     fn defaults() {
         let c = cfg(&[]).unwrap();
-        assert_eq!(c.ucsc, UcscParams::default());
+        assert_eq!(c.algorithm, AlgorithmParams::Ucsc(UcscParams::default()));
         assert_eq!(c.format, OutputFormat::Bed);
         assert_eq!(c.mask, MaskPolicy::Ignore);
         assert!(c.output.is_none());
@@ -365,10 +590,10 @@ mod tests {
             "0.65",
         ])
         .unwrap();
-        assert_eq!(
-            (c.ucsc.min_length, c.ucsc.min_gc, c.ucsc.min_obs_exp),
-            (499, 0.55, 0.65)
-        );
+        let AlgorithmParams::Ucsc(u) = c.algorithm else {
+            panic!()
+        };
+        assert_eq!((u.min_length, u.min_gc, u.min_obs_exp), (499, 0.55, 0.65));
     }
 
     #[test]
@@ -391,14 +616,75 @@ mod tests {
             let e = cfg(args).unwrap_err();
             assert!(e.msg.contains("not implemented yet"), "{args:?}: {}", e.msg);
         }
-        for algorithm in ["ggf", "takai-jones", "cpgcluster", "hmm"] {
-            let e = cfg_for(algorithm, &[]).unwrap_err();
-            assert!(
-                e.msg.contains("not implemented yet"),
-                "{algorithm}: {}",
-                e.msg
-            );
-        }
+        let e = cfg_for("hmm", &[]).unwrap_err();
+        assert!(e.msg.contains("not implemented yet"), "hmm: {}", e.msg);
+    }
+
+    #[test]
+    fn per_algorithm_parameters() {
+        let g = cfg_for("ggf", &["--window", "100", "--reevaluate"]).unwrap();
+        assert_eq!(
+            g.algorithm,
+            AlgorithmParams::Ggf(GgfParams {
+                window: 100,
+                reevaluate: true,
+                ..GgfParams::default()
+            })
+        );
+        assert!(
+            g.provenance()
+                .contains("detect ggf min_length=200 min_gc=0.5 min_obs_exp=0.6 window=100")
+        );
+        let t = cfg_for("takai-jones", &["--min-cpg", "0", "--join-gap", "0"]).unwrap();
+        assert_eq!(
+            t.algorithm,
+            AlgorithmParams::TakaiJones(TakaiJonesParams {
+                min_window_cpg: 0,
+                join_gap: 0,
+                ..TakaiJonesParams::default()
+            })
+        );
+        assert!(t.provenance().contains(
+            "detect takai-jones min_length=500 min_gc=0.55 min_obs_exp=0.65 window=200 min_cpg=0 join_gap=0"
+        ));
+        let t = cfg_for("takai-jones", &[]).unwrap();
+        assert_eq!(
+            t.algorithm,
+            AlgorithmParams::TakaiJones(TakaiJonesParams::default())
+        );
+        assert!(cfg_for("takai-jones", &["--window", "1"]).is_err());
+        let c = cfg_for("cpgcluster", &[]).unwrap();
+        assert_eq!(
+            c.algorithm,
+            AlgorithmParams::Cpgcluster(CpgclusterParams::default())
+        );
+        assert!(c.provenance().contains(
+            "detect cpgcluster distance_percentile=50 max_p_value=1e-5 stats_scope=contig"
+        ));
+        assert!(cfg_for("cpgcluster", &["--max-p-value", "0"]).is_err());
+        assert!(cfg_for("ggf", &["--window", "1"]).is_err());
+    }
+
+    #[test]
+    fn genome_scope_rejects_stdin() {
+        let mut v = vec![
+            "cpgisle",
+            "detect",
+            "cpgcluster",
+            "--stats-scope",
+            "genome",
+            "-",
+        ];
+        let Command::Detect { algorithm } = Cli::try_parse_from(v.clone()).unwrap().command else {
+            unreachable!("parsed `detect`")
+        };
+        let e = RunConfig::from_detect(&algorithm).unwrap_err();
+        assert!(e.msg.contains("standard input"), "{}", e.msg);
+        v[4] = "contig";
+        let Command::Detect { algorithm } = Cli::try_parse_from(v).unwrap().command else {
+            unreachable!("parsed `detect`")
+        };
+        assert!(RunConfig::from_detect(&algorithm).is_ok());
     }
 
     #[test]

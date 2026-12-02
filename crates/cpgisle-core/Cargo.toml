@@ -11,6 +11,7 @@ categories = ["science"]
 
 [dependencies]
 smallvec.workspace = true
+statrs.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

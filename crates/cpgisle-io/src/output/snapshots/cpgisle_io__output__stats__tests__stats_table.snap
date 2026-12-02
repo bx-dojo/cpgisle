@@ -1,0 +1,10 @@
+---
+source: crates/cpgisle-io/src/output/stats.rs
+expression: "render(Some(\"cpgisle TEST stats obs_exp_formula=ggf\"))"
+---
+## cpgisle TEST stats obs_exp_formula=ggf
+#chrom	length	acgt	n	c	g	cpg	gc_fraction	cpg_fraction	obs_exp	cpg_median_distance
+chrA	18	14	4	4	4	4	0.5714	0.2857	3.5000	3
+chrB	4	0	4	0	0	0	.	.	.	.
+chrC	6	6	0	1	1	1	0.3333	0.1667	6.0000	.
+#total	28	20	8	5	5	5	0.5000	0.2500	4.0000	3
