@@ -96,14 +96,16 @@ marceelrf `takai`) and explains each difference. Decisions 2026-12-01: CpGcluste
 ---
 
 ## M4 — Annotation: shores, shelves, merge, cluster
-- [ ] Interval utilities (subtract, merge, clip) with property tests
-- [ ] Flanks: shores, shelves, open sea, precedence, north/south, parents (DESIGN §7.1)
-- [ ] Merge with optional refilter (DESIGN §7.2, ALGORITHMS §5)
-- [ ] Cluster (single linkage, min members) (DESIGN §7.3)
-- [ ] `annotate` subcommand for external island BEDs (`--genome` or `--chrom-sizes`)
-- [ ] `--prefix` split outputs
-- [ ] Property tests: flanks ∩ islands = ∅; shores ∩ shelves = ∅; all within contig; merge idempotent; cluster spans cover members
+- [x] Interval utilities (subtract, merge, clip) with property tests
+- [x] Flanks: shores, shelves, open sea, precedence, north/south, parents (DESIGN §7.1)
+- [x] Merge with optional refilter (DESIGN §7.2, ALGORITHMS §5)
+- [x] Cluster (single linkage, min members) (DESIGN §7.3)
+- [x] `annotate` subcommand for external island BEDs (`--genome` or `--chrom-sizes`)
+- [x] `--prefix` split outputs
+- [x] Property tests: flanks ∩ islands = ∅; shores ∩ shelves = ∅; all within contig; merge idempotent; cluster spans cover members
 - [ ] Cross-check flanks against the bedtools recipe (`slop` → `merge` → `subtract`) on UCSC islands
+  (identical to an independent re-implementation of the recipe on all 30,477
+  hg38 islands; the bedtools run itself is pending, see `docs/validation/flanks_m4.md`)
 
 **Acceptance:** cpgisle flanks for UCSC hg38 islands equal the bedtools recipe
 (as merged intervals).

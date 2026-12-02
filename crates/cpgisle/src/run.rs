@@ -150,6 +150,21 @@ fn check_overlaps(bed: &IslandBed) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// `contig X` / `N contigs (A, B, … and M more)`: at most ten names.
+fn name_list<S: AsRef<str>>(names: &[S]) -> String {
+    let shown = names
+        .iter()
+        .take(10)
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join(", ");
+    match names.len() {
+        1 => format!("contig {shown}"),
+        n if n > 10 => format!("{n} contigs ({shown} and {} more)", n - 10),
+        n => format!("{n} contigs ({shown})"),
+    }
+}
+
 /// Error if an island ends beyond its contig.
 fn check_bounds(name: &str, islands: &[RawIsland], len: u64) -> anyhow::Result<()> {
     if let Some(i) = islands.iter().find(|i| i.end > len) {
@@ -184,9 +199,9 @@ fn annotate_sizes(
         .collect();
     if !missing.is_empty() {
         bail!(
-            "islands on contigs not listed in {}: {}",
-            path.display(),
-            missing.join(", ")
+            "islands on {} not listed in {}",
+            name_list(&missing),
+            path.display()
         );
     }
     if let Some((names, _)) = &selection.names {
@@ -808,10 +823,7 @@ fn collect(
                     absent,
                 } => {
                     if !absent.is_empty() {
-                        bail!(
-                            "islands on contigs not in the genome: {}",
-                            absent.join(", ")
-                        );
+                        bail!("islands on {} not in the genome", name_list(&absent));
                     }
                     if skipped > 0 {
                         info!("{skipped} contigs skipped by the contig selection");

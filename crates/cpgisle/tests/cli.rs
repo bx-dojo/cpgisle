@@ -892,7 +892,7 @@ fn annotate_errors() {
     run("chrX\t1\t5\n", &["--genome", multi])
         .code(1)
         .stderr(predicate::str::contains(
-            "islands on contigs not in the genome: chrX",
+            "islands on contig chrX not in the genome",
         ));
     // Unless the contig is not selected.
     run("chrX\t1\t5\n", &["--genome", multi, "--exclude-regex", "X"]).success();
