@@ -12,11 +12,13 @@ categories = ["science", "parser-implementations"]
 [dependencies]
 cpgisle-core.workspace = true
 needletail.workspace = true
+noodles-bgzf.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
 insta.workspace = true
 proptest.workspace = true
+tempfile.workspace = true
 smallvec.workspace = true
 
 [lints]

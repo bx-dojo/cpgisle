@@ -1,4 +1,5 @@
-//! Sequential FASTA reader (plain, gzip/bgzip, stdin) built on `needletail`.
+//! Sequential FASTA reader (plain, gzip/bgzip, bzip2, xz, zstd, stdin) built
+//! on `needletail`.
 //!
 //! Records are handed out as read ([`RawContig`]); normalization
 //! ([`RawContig::normalize`]) is left to the caller so that it can run on
@@ -95,7 +96,7 @@ impl FastaReader {
         };
         if format == InputFormat::TwoBit {
             return Err(unsupported(
-                "2bit input is not supported yet (planned for M5)",
+                "2bit input needs random access; open it with input::open_source",
             ));
         }
         let mut head = Vec::with_capacity(SNIFF_LEN);
@@ -112,13 +113,7 @@ impl FastaReader {
             }
             Sniffed::TwoBit if format == InputFormat::Auto => {
                 return Err(unsupported(
-                    "2bit input is not supported yet (planned for M5)",
-                ));
-            }
-            Sniffed::Bzip2 | Sniffed::Xz | Sniffed::Zstd => {
-                return Err(unsupported(
-                    "bzip2/xz/zstd compression is not supported yet (planned for M5); \
-                     use plain or gzip-compressed FASTA",
+                    "2bit input needs random access; standard input is not supported",
                 ));
             }
             Sniffed::Fastq => {
@@ -127,7 +122,7 @@ impl FastaReader {
             Sniffed::Unknown if format == InputFormat::Auto => {
                 return Err(IoError::Parse {
                     input: input.to_owned(),
-                    msg: "not a FASTA file (expected '>' or gzip-compressed FASTA)".to_owned(),
+                    msg: "not a FASTA file (expected '>' or compressed FASTA)".to_owned(),
                 });
             }
             _ => {}

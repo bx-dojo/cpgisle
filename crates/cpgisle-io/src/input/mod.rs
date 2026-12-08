@@ -1,10 +1,29 @@
 //! Sequence input (DESIGN §9).
+//!
+//! [`open_source`] sniffs a file's content and picks the reader:
+//!
+//! | content | index files | reader |
+//! |---|---|---|
+//! | 2bit | — | [`twobit::TwoBitFile`] (random access) |
+//! | plain FASTA | `<path>.fai` | [`fai::IndexedFasta`] (random access) |
+//! | bgzip FASTA | `<path>.fai` and `<path>.gzi` | [`fai::IndexedFasta`] (random access) |
+//! | FASTA, gzip/bzip2/xz/zstd, stdin | — | [`FastaReader`] (sequential) |
 
 pub mod bed;
+pub mod fai;
 pub mod fasta;
 pub mod sniff;
+pub mod twobit;
+
+use std::fmt::Debug;
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 
 pub use fasta::{Contig, FastaReader, RawContig};
+
+use crate::error::IoError;
+use sniff::{Sniffed, sniff};
 
 /// Input format selection (`--input-format`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -12,8 +31,235 @@ pub enum InputFormat {
     /// Detect from content.
     #[default]
     Auto,
-    /// FASTA (plain or gzip-compressed).
+    /// FASTA (plain or compressed, optionally indexed).
     Fasta,
-    /// UCSC 2bit (M5).
+    /// UCSC 2bit.
     TwoBit,
+}
+
+/// Name and length of a contig of a random-access input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContigInfo {
+    /// Contig name.
+    pub name: String,
+    /// Length in bases.
+    pub len: u64,
+}
+
+/// An input whose contig list is known up front and whose contigs can be
+/// read in any order, from any thread (DESIGN §8.2).
+pub trait RandomAccess: Send + Sync + Debug {
+    /// Name of the input (its path).
+    fn input(&self) -> &str;
+
+    /// Short description of the format, for logs.
+    fn kind(&self) -> &'static str;
+
+    /// The contigs, in file order.
+    fn contigs(&self) -> &[ContigInfo];
+
+    /// Read contig `i` (an index into [`Self::contigs`]).
+    ///
+    /// # Errors
+    /// If the file cannot be read or does not match its index.
+    fn read(&self, i: usize) -> Result<RawContig, IoError>;
+}
+
+/// An opened input.
+#[derive(Debug)]
+pub enum Source {
+    /// Read front to back.
+    Stream(FastaReader),
+    /// Random access.
+    Indexed(Box<dyn RandomAccess>),
+}
+
+impl Source {
+    /// Name of the input (path or `-`).
+    pub fn input(&self) -> &str {
+        match self {
+            Self::Stream(r) => r.input(),
+            Self::Indexed(r) => r.input(),
+        }
+    }
+
+    /// The contigs in file order, whichever way the input is read.
+    pub fn into_records(self) -> Box<dyn Iterator<Item = Result<RawContig, IoError>> + Send> {
+        match self {
+            Self::Stream(r) => Box::new(r),
+            Self::Indexed(r) => Box::new((0..r.contigs().len()).map(move |i| r.read(i))),
+        }
+    }
+}
+
+/// Path with `ext` appended (`hg38.fa` → `hg38.fa.fai`).
+fn with_suffix(path: &Path, ext: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(ext);
+    PathBuf::from(s)
+}
+
+/// True if a gzip stream starts with a BGZF header (an extra field with the
+/// `BC` subfield).
+pub fn is_bgzf(head: &[u8]) -> bool {
+    head.len() >= 16
+        && head[..4] == [0x1f, 0x8b, 0x08, 0x04]
+        && head[12..14] == *b"BC"
+        && head[14..16] == [2, 0]
+}
+
+/// Open an input (`-` = standard input) with the best available reader (see
+/// the module docs).
+///
+/// # Errors
+/// If the file cannot be opened, its content does not match `format`, or an
+/// index file next to it is malformed.
+pub fn open_source(path: &Path, format: InputFormat) -> Result<Source, IoError> {
+    let name = path.display().to_string();
+    if path.as_os_str() == "-" {
+        if format == InputFormat::TwoBit {
+            return Err(IoError::Unsupported {
+                input: name,
+                msg: "2bit input needs random access; standard input is not supported".into(),
+            });
+        }
+        return FastaReader::open(path, format).map(Source::Stream);
+    }
+    let mut head = Vec::with_capacity(16);
+    File::open(path)
+        .map_err(|source| IoError::Open {
+            path: name.clone(),
+            source,
+        })?
+        .take(16)
+        .read_to_end(&mut head)?;
+    let sniffed = sniff(&head);
+    match (format, sniffed) {
+        (InputFormat::Auto | InputFormat::TwoBit, Sniffed::TwoBit) => {
+            return Ok(Source::Indexed(Box::new(twobit::TwoBitFile::open(path)?)));
+        }
+        (InputFormat::TwoBit, _) => {
+            return Err(IoError::Parse {
+                input: name,
+                msg: "not a 2bit file (bad signature)".into(),
+            });
+        }
+        _ => {}
+    }
+    let fai = with_suffix(path, ".fai");
+    if fai.is_file() {
+        if sniffed == Sniffed::Fasta {
+            return Ok(Source::Indexed(Box::new(fai::IndexedFasta::open(
+                path, &fai,
+            )?)));
+        }
+        let gzi = with_suffix(path, ".gzi");
+        if is_bgzf(&head) && gzi.is_file() {
+            return Ok(Source::Indexed(Box::new(fai::IndexedFasta::open_bgzf(
+                path, &fai, &gzi,
+            )?)));
+        }
+    }
+    FastaReader::open(path, format).map(Source::Stream)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn bgzf_header() {
+        let mut w = noodles_bgzf::io::Writer::new(Vec::new());
+        w.write_all(b">a\nACGT\n").unwrap();
+        let bgzf = w.finish().unwrap();
+        assert!(is_bgzf(&bgzf));
+        let mut gz = flate2_like_gzip();
+        assert!(!is_bgzf(&gz));
+        gz.truncate(3);
+        assert!(!is_bgzf(&gz));
+    }
+
+    /// A plain gzip header (no extra field).
+    fn flate2_like_gzip() -> Vec<u8> {
+        vec![
+            0x1f, 0x8b, 0x08, 0x00, 0, 0, 0, 0, 0, 0xff, 3, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]
+    }
+
+    fn dir_with(files: &[(&str, &[u8])]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in files {
+            File::create(dir.path().join(name))
+                .unwrap()
+                .write_all(bytes)
+                .unwrap();
+        }
+        dir
+    }
+
+    fn records(path: &Path, format: InputFormat) -> (bool, Vec<(String, Vec<u8>)>) {
+        let src = open_source(path, format).unwrap();
+        let indexed = matches!(src, Source::Indexed(_));
+        let recs = src
+            .into_records()
+            .map(|r| r.map(|r| (r.name, r.seq)))
+            .collect::<Result<_, _>>()
+            .unwrap();
+        (indexed, recs)
+    }
+
+    #[test]
+    fn genome_fixture_is_identical_in_every_format() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data");
+        let plain = FastaReader::open(&data.join("genome.fa"), InputFormat::Auto)
+            .unwrap()
+            .map(|r| r.map(|r| (r.name, r.seq)))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(plain.len(), 5);
+        for (file, indexed) in [
+            ("genome.fa", true),
+            ("genome.fa.gz", true),
+            ("genome.2bit", true),
+            ("genome.fa.bz2", false),
+            ("genome.fa.xz", false),
+            ("genome.fa.zst", false),
+        ] {
+            let got = records(&data.join(file), InputFormat::Auto);
+            // 2bit keeps N blocks uppercase and the FASTA has no lowercase n.
+            assert_eq!(got, (indexed, plain.clone()), "{file}");
+        }
+    }
+
+    #[test]
+    fn picks_the_reader_by_content_and_index() {
+        let seqs: [(&str, &[u8]); 2] = [("a", b"ACGTNacgt"), ("b", b"GGCC")];
+        let (fa, fai) = fai::tests::fasta_and_fai(&seqs, 4, false);
+        let tb = twobit::tests::encode(&seqs, 0, false);
+        let dir = dir_with(&[
+            ("x.fa", &fa),
+            ("y.fa", &fa),
+            ("y.fa.fai", fai.as_bytes()),
+            ("z.2bit", &tb),
+        ]);
+        let want: Vec<(String, Vec<u8>)> = seqs
+            .iter()
+            .map(|(n, s)| ((*n).to_owned(), s.to_vec()))
+            .collect();
+        for (file, format, indexed) in [
+            ("x.fa", InputFormat::Auto, false),
+            ("y.fa", InputFormat::Auto, true),
+            ("y.fa", InputFormat::Fasta, true),
+            ("z.2bit", InputFormat::Auto, true),
+            ("z.2bit", InputFormat::TwoBit, true),
+        ] {
+            let got = records(&dir.path().join(file), format);
+            assert_eq!(got, (indexed, want.clone()), "{file}");
+        }
+        let e = open_source(&dir.path().join("x.fa"), InputFormat::TwoBit).unwrap_err();
+        assert!(e.to_string().contains("not a 2bit file"), "{e}");
+        let e = open_source(Path::new("-"), InputFormat::TwoBit).unwrap_err();
+        assert!(e.to_string().contains("standard input"), "{e}");
+    }
 }
