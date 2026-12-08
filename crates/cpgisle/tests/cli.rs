@@ -945,12 +945,16 @@ fn genome_input(name: &str) -> String {
 
 #[test]
 fn every_input_format_gives_identical_output() {
-    let runs: [&[&str]; 5] = [
+    let runs: [&[&str]; 7] = [
         &["detect", "ucsc"],
         &["detect", "ucsc", "--mask", "soft"],
         &["detect", "takai-jones", "--min-length", "300"],
         &["detect", "cpgcluster", "--stats-scope", "genome"],
         &["stats"],
+        &["profile", "--window", "150", "--step", "50"],
+        &[
+            "profile", "-f", "bedgraph", "--metric", "obs-exp", "--mask", "soft",
+        ],
     ];
     for base in runs {
         let mut reference = None;
@@ -1207,4 +1211,114 @@ fn gz_output_is_bgzip() {
         read_bgzf(&fs::read(&path).unwrap()),
         stats(&[multi.to_str().unwrap()])
     );
+}
+
+// --- M5: profile ------------------------------------------------------------
+
+fn profile(args: &[&str]) -> String {
+    let out = cpgisle()
+        .arg("profile")
+        .args(args)
+        .arg(fixture("genome.fa"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "profile {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn profile_bedgraph_agrees_with_tsv() {
+    let geometry = ["--window", "120", "--step", "40"];
+    let tsv = profile(&[&geometry[..], &["--no-header", "--metric", "gc,cpg-count"]].concat());
+    let rows: Vec<Vec<&str>> = tsv
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(
+        tsv.starts_with("#chrom\tstart\tend\tgc\tcpg_count\n"),
+        "{tsv}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("p");
+    cpgisle()
+        .args([
+            "profile",
+            "-f",
+            "bedgraph",
+            "--metric",
+            "gc,cpg-count",
+            "--prefix",
+        ])
+        .arg(&prefix)
+        .args(geometry)
+        .arg(fixture("genome.fa"))
+        .assert()
+        .success()
+        .stdout("");
+    for (col, metric) in [(3, "gc"), (4, "cpg-count")] {
+        let bg = fs::read_to_string(dir.path().join(format!("p.{metric}.bedgraph"))).unwrap();
+        // Same as a single-metric run to stdout.
+        assert_eq!(
+            bg,
+            profile(&[&geometry[..], &["-f", "bedgraph", "--metric", metric]].concat())
+        );
+        // Expand the merged tiles back to one value per window: window
+        // [s, s + 120) owns the tile [s + 40, s + 80).
+        let mut expanded: Vec<(String, u64, String)> = Vec::new();
+        for line in bg.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let (s, e): (u64, u64) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+            assert_eq!((e - s) % 40, 0, "{line}");
+            for t in (s..e).step_by(40) {
+                expanded.push((f[0].to_owned(), t - 40, f[3].to_owned()));
+            }
+        }
+        let want: Vec<(String, u64, String)> = rows
+            .iter()
+            .filter(|r| r[col] != ".")
+            .map(|r| (r[0].to_owned(), r[1].parse().unwrap(), r[col].to_owned()))
+            .collect();
+        assert_eq!(expanded, want, "{metric}");
+    }
+    // The N run in `masked` ([400, 500)) leaves windows without a GC value
+    // but with a CpG count.
+    assert!(
+        rows.iter()
+            .any(|r| r[0] == "masked" && r[3] == "." && r[4] != ".")
+    );
+}
+
+#[test]
+fn profile_usage_errors() {
+    for (args, msg) in [
+        (&["--window", "0"][..], "--window must be between 1"),
+        (
+            &["--step", "300"],
+            "--step must be between 1 and the window length 200",
+        ),
+        (&["--step", "0"], "--step must be between 1"),
+        (
+            &["-f", "bedgraph"],
+            "bedGraph holds one metric (4 requested)",
+        ),
+        (&["--prefix", "x"], "--prefix applies to -f bedgraph"),
+        (
+            &["--track-line"],
+            "--track-line only applies to -f bedgraph",
+        ),
+        (&["--metric", "gc,nope"], "invalid value 'nope'"),
+    ] {
+        cpgisle()
+            .arg("profile")
+            .args(args)
+            .arg(fixture("genome.fa"))
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(msg));
+    }
 }

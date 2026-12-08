@@ -45,6 +45,111 @@ pub enum Command {
     /// (a BED file), with statistics when the genome sequence is given.
     #[command(arg_required_else_help = true)]
     Annotate(Box<AnnotateArgs>),
+    /// Sliding-window GC fraction, CpG obs/exp, CpG density and CpG count,
+    /// as TSV or bedGraph.
+    #[command(arg_required_else_help = true)]
+    Profile(Box<ProfileArgs>),
+}
+
+/// `cpgisle profile`.
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    /// Input sequence file(s); `-` reads standard input.
+    #[arg(value_name = "INPUT", required = true, num_args = 1.., help_heading = None)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Window length.
+    #[arg(
+        long,
+        value_name = "BP",
+        default_value_t = 200,
+        help_heading = "Profile"
+    )]
+    pub window: u64,
+
+    /// Distance between window starts (at most the window length); bedGraph
+    /// gives each window's value to its central STEP bases [default: the
+    /// window length].
+    #[arg(long, value_name = "BP", help_heading = "Profile")]
+    pub step: Option<u64>,
+
+    /// Metrics, comma-separated. All but cpg-count are computed over the
+    /// window's ACGT bases and left empty if fewer than half are ACGT.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_enum,
+        value_delimiter = ',',
+        default_values_t = [ProfileMetric::Gc, ProfileMetric::ObsExp, ProfileMetric::CpgDensity, ProfileMetric::CpgCount],
+        help_heading = "Profile"
+    )]
+    pub metric: Vec<ProfileMetric>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Output format.
+    #[arg(short, long, value_enum, default_value_t = ProfileFormat::Tsv, help_heading = "Output")]
+    pub format: ProfileFormat,
+
+    /// Output file (`-` = stdout); a `.gz` extension writes bgzip [default: stdout].
+    #[arg(
+        short,
+        long,
+        value_name = "PATH|-",
+        conflicts_with = "prefix",
+        help_heading = "Output"
+    )]
+    pub output: Option<PathBuf>,
+
+    /// bedGraph: write one file per metric, PREFIX.<metric>.bedgraph.
+    #[arg(long, value_name = "PREFIX", help_heading = "Output")]
+    pub prefix: Option<String>,
+
+    /// Do not write the provenance header line (TSV).
+    #[arg(long, help_heading = "Output")]
+    pub no_header: bool,
+
+    /// Write a UCSC `track type=bedGraph` line at the top of bedGraph output.
+    #[arg(long, help_heading = "Output")]
+    pub track_line: bool,
+
+    /// Worker threads (0 = all logical cores).
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Performance"
+    )]
+    pub threads: usize,
+}
+
+/// A `profile` metric (`--metric`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileMetric {
+    /// (C + G) / ACGT bases.
+    Gc,
+    /// Observed/expected CpG ratio (--obs-exp-formula).
+    ObsExp,
+    /// CpGs per ACGT base.
+    CpgDensity,
+    /// Number of CpGs.
+    CpgCount,
+}
+
+/// `profile` output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileFormat {
+    /// Tab-separated: one row per window, one column per metric.
+    Tsv,
+    /// bedGraph of one metric (several with --prefix).
+    Bedgraph,
 }
 
 /// `cpgisle annotate`.

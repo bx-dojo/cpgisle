@@ -1,4 +1,4 @@
-//! `detect`, `annotate` and `stats` runners. `detect` and `annotate --genome`
+//! `detect`, `annotate`, `stats` and `profile` runners. `detect` and `annotate --genome`
 //! (DESIGN §8.1, §8.2):
 //!
 //! ```text
@@ -25,10 +25,12 @@ use cpgisle_core::detect::{Detector, RawIsland};
 use cpgisle_core::pipeline::{
     ContigResult, PipelineOptions, Target, annotate_contig, process_contig,
 };
+use cpgisle_core::profile::{ContigProfile, profile};
 use cpgisle_core::region::{FeatureKind, IdAssigner};
 use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
 use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
 use cpgisle_io::input::bed::{IslandBed, read_chrom_sizes, read_islands};
+use cpgisle_io::output::profile::{BedGraphWriter, ProfileTsvWriter, ProfileWriter};
 use cpgisle_io::output::stats::StatsWriter;
 use cpgisle_io::output::{
     BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
@@ -38,7 +40,8 @@ use indicatif::ProgressBar;
 use tracing::{debug, info, warn};
 
 use crate::config::{
-    AnnotateConfig, OutputConfig, OutputTarget, Reference, RunConfig, StatsConfig,
+    AnnotateConfig, OutputConfig, OutputTarget, ProfileConfig, ProfileOutput, Reference, RunConfig,
+    StatsConfig,
 };
 use crate::feed::{Event, Inputs, Selection, Work, produce};
 use crate::progress;
@@ -370,6 +373,123 @@ pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
         stats.total_len,
         stats.cpg
     );
+    Ok(())
+}
+
+/// Run `profile`: sliding-window metrics of every selected contig, in input
+/// order, as TSV or bedGraph.
+///
+/// # Errors
+/// On unreadable or malformed input, duplicate contig names, or write failure.
+pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
+    let selection = Selection::resolve(&cfg.selection)?;
+    let pool = worker_pool(cfg.threads)?;
+    let src = Inputs {
+        paths: &cfg.inputs,
+        format: cfg.input_format,
+        mask: cfg.mask,
+    };
+    let bedgraph = |out, m| -> Box<dyn ProfileWriter> {
+        Box::new(BedGraphWriter::new(
+            out,
+            m,
+            cfg.formula,
+            cfg.track_line.then(|| cfg.track_line(m)),
+        ))
+    };
+    let mut writers: Vec<Box<dyn ProfileWriter>> = match &cfg.output {
+        ProfileOutput::Tsv(path) => vec![Box::new(ProfileTsvWriter::new(
+            open_output(path.as_ref())?,
+            cfg.metrics.clone(),
+            cfg.formula,
+            cfg.provenance.clone(),
+        ))],
+        ProfileOutput::BedGraph(path) => {
+            vec![bedgraph(open_output(path.as_ref())?, cfg.metrics[0])]
+        }
+        ProfileOutput::BedGraphPrefix(prefix) => {
+            let mut v = Vec::new();
+            for &m in &cfg.metrics {
+                let path = PathBuf::from(format!("{prefix}.{}.bedgraph", m.cli_name()));
+                v.push(bedgraph(open_output(Some(&path))?, m));
+            }
+            v
+        }
+    };
+    for w in &mut writers {
+        w.begin().context("writing output")?;
+    }
+
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<(String, ContigProfile)>)>();
+    let cancel = AtomicBool::new(false);
+    let (mask, params) = (cfg.mask, cfg.params);
+    let process = |work: Work| {
+        let contig = work.raw.normalize(mask);
+        let p = profile(&contig.seq, params);
+        Ok((contig.name, p))
+    };
+    let result = std::thread::scope(|s| {
+        let cancel = &cancel;
+        let (src, selection, pool) = (&src, &selection, &pool);
+        s.spawn(move || produce(src, selection, &[], pool, &tx, cancel, &process));
+        let r = collect_profiles(&rx, &mut writers, params.window);
+        if r.is_err() {
+            cancel.store(true, Ordering::Relaxed);
+        }
+        drop(rx);
+        r
+    });
+    result?;
+    for w in &mut writers {
+        w.finish().context("writing output")?;
+    }
+    Ok(())
+}
+
+/// Collector of `profile`: write contigs in input order.
+fn collect_profiles(
+    events: &Receiver<(u64, Event<(String, ContigProfile)>)>,
+    writers: &mut [Box<dyn ProfileWriter>],
+    window: u64,
+) -> anyhow::Result<()> {
+    let mut pending = BTreeMap::new();
+    let mut next = 0u64;
+    let (mut contigs, mut windows, mut short) = (0u64, 0u64, 0u64);
+    for (seq_no, event) in events {
+        pending.insert(seq_no, event);
+        while let Some(event) = pending.remove(&next) {
+            next += 1;
+            match event {
+                Event::Contig((name, p)) => {
+                    contigs += 1;
+                    windows += p.windows.len() as u64;
+                    if p.windows.is_empty() {
+                        debug!("contig {name} is shorter than the window ({window} bp)");
+                        short += 1;
+                    }
+                    for w in writers.iter_mut() {
+                        w.write_contig(&name, &p).context("writing output")?;
+                    }
+                }
+                Event::EmptyInput(input) => warn!("{input}: no sequences found"),
+                Event::ReaderDone {
+                    skipped, missing, ..
+                } => {
+                    if skipped > 0 {
+                        info!("{skipped} contigs skipped by the contig selection");
+                    }
+                    if !missing.is_empty() {
+                        warn!("requested contigs not found: {}", missing.join(", "));
+                    }
+                }
+                Event::Failed(e) => return Err(e),
+            }
+        }
+    }
+    if short > 0 {
+        info!("{short} contigs are shorter than the window ({window} bp) and have no windows");
+    }
+    info!("{contigs} contigs, {windows} windows");
     Ok(())
 }
 

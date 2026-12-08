@@ -13,6 +13,7 @@ pub mod detect;
 pub mod error;
 pub mod interval;
 pub mod pipeline;
+pub mod profile;
 pub mod region;
 pub mod seq;
 pub mod stats;
