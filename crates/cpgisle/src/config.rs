@@ -252,7 +252,6 @@ impl RunConfig {
             .detector()
             .map_err(|e| UsageError::invalid(e.to_string()))?;
         let s = &c.sequence;
-        check_implemented(s)?;
         check_stdin(&c.inputs)?;
         let pipeline = pipeline_options(&c.annotation, formula, true)?;
         let output = output_config(&c.output, &pipeline, alg.name())?;
@@ -332,7 +331,6 @@ impl AnnotateConfig {
     /// On invalid or not-yet-supported option combinations.
     pub fn from_args(a: &AnnotateArgs) -> Result<Self, UsageError> {
         let s = &a.sequence;
-        check_implemented(s)?;
         let stdin = [Some(&a.islands), a.genome.as_ref(), a.chrom_sizes.as_ref()]
             .into_iter()
             .flatten()
@@ -571,16 +569,6 @@ fn contig_selection(s: &SequenceOpts) -> Result<ContigSelection, UsageError> {
         exclude,
         min_length: s.min_contig_length.unwrap_or(0),
     })
-}
-
-/// Options planned for later milestones are reported, not silently ignored.
-fn check_implemented(s: &SequenceOpts) -> Result<(), UsageError> {
-    if s.input_format == cli::InputFormat::TwoBit {
-        return Err(UsageError::unsupported(
-            "--input-format 2bit is not implemented yet (planned for M5)",
-        ));
-    }
-    Ok(())
 }
 
 /// Merging, flank and cluster options. `--merge-refilter` needs the
@@ -849,11 +837,7 @@ mod tests {
 
     #[test]
     fn later_milestones_are_reported() {
-        for args in [
-            &["-f", "gff3"][..],
-            &["-o", "x.bed.gz"],
-            &["--input-format", "2bit"],
-        ] {
+        for args in [&["-f", "gff3"][..], &["-o", "x.bed.gz"]] {
             let e = cfg(args).unwrap_err();
             assert!(e.msg.contains("not implemented yet"), "{args:?}: {}", e.msg);
         }

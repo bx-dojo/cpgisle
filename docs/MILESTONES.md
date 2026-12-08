@@ -117,8 +117,8 @@ marceelrf `takai`) and explains each difference. Decisions 2026-12-01: CpGcluste
 - [ ] LPT scheduling for random-access inputs (DESIGN §8.2)
 - [ ] Outputs: `gff3`, `json`, `ndjson`, `bedgraph`; bgzip output by extension; provenance header; `--track-line`
 - [ ] `profile` subcommand (bedGraph/TSV)
-- [ ] (opt) bigBed/bigWig via `bigtools`
-- [ ] (opt) GenBank/EMBL input via `gb-io`
+- [ ] (opt) bigBed/bigWig via `bigtools` — deferred (decision 2026-12-08, DESIGN §10.7)
+- [ ] (opt) GenBank/EMBL input via `gb-io` — deferred (decision 2026-12-08)
 
 **Acceptance:** round-trip tests (e.g. bgzipped BED readable by tabix-compatible
 reader); same islands from FASTA, bgzip FASTA and 2bit of the same genome.

@@ -46,7 +46,7 @@ Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 2. ~~**License**~~ — **resolved 2026-11-29: MIT.**
 3. ~~**UCSC masking convention**~~ — **resolved 2026-11-30 (M1):** `cpgIslandExt` is computed on hard-masked sequence (reproduced by `--mask soft` on UCSC's soft-masked FASTA), `cpgIslandExtUnmasked` on unmasked sequence (`--mask none`). Both reproduced exactly; see `docs/validation/ucsc_m1.md`.
 4. ~~**BED score column**~~ — **resolved 2026-11-30: always 0** (no arbitrary scaling; statistics are in `--bed-extra` and the other formats).
-5. **GFF3 types** for shores/shelves/clusters (not SO terms) — proposal in DESIGN §10.4.
+5. ~~**GFF3 types**~~ — **resolved 2026-12-08:** custom types with a `Note` (DESIGN §10.4).
 6. **Overlapping flank attribution** (default: merge + list parents; optional midpoint split).
 7. **N bases and length** — count N in length (default, UCSC-like) or offer exclusion.
 8. **HMM default transition lengths** — tune in M7.

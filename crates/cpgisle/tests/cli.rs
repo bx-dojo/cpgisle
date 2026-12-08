@@ -906,3 +906,187 @@ fn annotate_errors() {
     )
     .code(2);
 }
+
+// --- M5: input formats ----------------------------------------------------
+
+/// The `genome.*` fixtures: one sequence set in every input format.
+const GENOME_FORMATS: [&str; 7] = [
+    "genome.fa",
+    "genome.fa.gz",
+    "genome.2bit",
+    "genome.fa.bz2",
+    "genome.fa.xz",
+    "genome.fa.zst",
+    "-",
+];
+
+/// Run `cpgisle args…`, feeding `genome.fa` on stdin; return (success,
+/// stdout, stderr).
+fn run_genome(args: &[String]) -> (bool, String, String) {
+    let out = cpgisle()
+        .args(args)
+        .write_stdin(fs::read(fixture("genome.fa")).unwrap())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn genome_input(name: &str) -> String {
+    if name == "-" {
+        "-".to_owned()
+    } else {
+        fixture(name).to_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn every_input_format_gives_identical_output() {
+    let runs: [&[&str]; 5] = [
+        &["detect", "ucsc"],
+        &["detect", "ucsc", "--mask", "soft"],
+        &["detect", "takai-jones", "--min-length", "300"],
+        &["detect", "cpgcluster", "--stats-scope", "genome"],
+        &["stats"],
+    ];
+    for base in runs {
+        let mut reference = None;
+        for format in GENOME_FORMATS {
+            if format == "-" && base.contains(&"genome") {
+                continue; // reads the input twice: not from stdin
+            }
+            for threads in ["1", "8"] {
+                let mut args: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+                args.extend(["--no-header", "-t", threads].map(str::to_owned));
+                if base[0] == "detect" {
+                    args.extend(["-f", "tsv"].map(str::to_owned));
+                    args.extend(ANNOTATION[..7].iter().map(|s| (*s).to_owned()));
+                }
+                args.push(genome_input(format));
+                let (ok, out, err) = run_genome(&args);
+                assert!(ok, "{args:?}: {err}");
+                // `detect` reports the empty contig for every format.
+                assert!(
+                    base[0] != "detect" || err.contains("contig empty is empty"),
+                    "{args:?}: {err}"
+                );
+                match &reference {
+                    None => reference = Some(out),
+                    Some(r) => assert_eq!(&out, r, "{base:?} {format} -t {threads}"),
+                }
+            }
+        }
+        let reference = reference.unwrap();
+        assert!(reference.lines().count() > 3, "{base:?}: {reference}");
+    }
+}
+
+#[test]
+fn soft_mask_applies_to_2bit() {
+    let soft = |input: &str| {
+        let args: Vec<String> = ["detect", "ucsc", "--mask", "soft", "--contigs", "masked"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .chain([genome_input(input)])
+            .collect();
+        run_genome(&args).1
+    };
+    let (fa, tb) = (soft("genome.fa"), soft("genome.2bit"));
+    assert_eq!(fa, tb);
+    // The lowercase island at [1200, 1800) is gone; the one at [2300, 2700) stays.
+    assert_eq!(fa.lines().count(), 1, "{fa}");
+    let unmasked = detect(&["genome.2bit"], &["--contigs", "masked"]);
+    assert_eq!(unmasked.lines().count(), 2, "{unmasked}");
+}
+
+#[test]
+fn indexed_selection_and_warnings_match_sequential() {
+    for args in [
+        &["--contigs", "g3,nope,g1"][..],
+        &["--exclude-regex", "^g", "--min-contig-length", "1"],
+    ] {
+        let mut outputs = Vec::new();
+        for format in ["genome.fa", "genome.2bit", "genome.fa.xz"] {
+            let mut a: Vec<String> = ["detect", "ucsc", "-v"].map(str::to_owned).to_vec();
+            a.extend(args.iter().map(|s| (*s).to_owned()));
+            a.push(genome_input(format));
+            let (ok, out, err) = run_genome(&a);
+            assert!(ok, "{a:?}: {err}");
+            let notes: Vec<&str> = err
+                .lines()
+                .filter(|l| l.contains("not found") || l.contains("skipped"))
+                .collect();
+            outputs.push((out, notes.join("\n")));
+        }
+        assert!(
+            outputs.windows(2).all(|w| w[0] == w[1]),
+            "{args:?}: {outputs:?}"
+        );
+    }
+}
+
+#[test]
+fn mixed_indexed_and_sequential_inputs() {
+    // A 2bit file followed by plain FASTA (read sequentially) gives the same
+    // output, IDs included, as two plain FASTA files.
+    let mixed = detect(&["genome.2bit", "multi.fa"], &["-f", "tsv", "--no-header"]);
+    let plain = cpgisle()
+        .args(["detect", "ucsc", "-f", "tsv", "--no-header", "-"])
+        .arg(fixture("multi.fa"))
+        .write_stdin(fs::read(fixture("genome.fa")).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(mixed, String::from_utf8(plain.stdout).unwrap());
+    assert!(mixed.contains("chrD\t"), "{mixed}");
+}
+
+#[test]
+fn duplicate_names_across_indexed_inputs_exit_1() {
+    cpgisle()
+        .args(["detect", "ucsc"])
+        .arg(fixture("genome.fa"))
+        .arg(fixture("genome.2bit"))
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("duplicate contig name 'g1'"));
+}
+
+#[test]
+fn stale_fai_index_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let fa = dir.path().join("g.fa");
+    // One base added to g2 after indexing.
+    let text = fs::read_to_string(fixture("genome.fa")).unwrap();
+    let edited = text.replacen(">g2\n", ">g2\nA", 1);
+    fs::write(&fa, edited).unwrap();
+    fs::copy(fixture("genome.fa.fai"), dir.path().join("g.fa.fai")).unwrap();
+    cpgisle()
+        .args(["detect", "ucsc"])
+        .arg(&fa)
+        .assert()
+        .code(1)
+        .stderr(
+            predicate::str::contains("does not match the index")
+                .and(predicate::str::contains("rebuild the index")),
+        );
+}
+
+#[test]
+fn twobit_errors() {
+    cpgisle()
+        .args(["detect", "ucsc", "--input-format", "2bit"])
+        .arg(fixture("genome.fa"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("not a 2bit file"));
+    cpgisle()
+        .args(["detect", "ucsc", "-"])
+        .write_stdin(fs::read(fixture("genome.2bit")).unwrap())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("standard input is not supported"));
+}

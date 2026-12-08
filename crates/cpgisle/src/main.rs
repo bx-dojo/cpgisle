@@ -4,6 +4,7 @@
 
 mod cli;
 mod config;
+mod feed;
 mod progress;
 mod run;
 

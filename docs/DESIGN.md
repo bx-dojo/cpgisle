@@ -334,9 +334,9 @@ sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
 | FASTA (plain) | first byte `>` | sequential | `needletail` | M1 |
 | FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features) | M1 (gz), M5 (rest) |
 | stdin `-` | sniffed | sequential | `needletail` | M1 |
-| FASTA + `.fai` | index present | random | `noodles-fasta` | M5 |
-| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | `noodles-fasta`, `noodles-bgzf` | M5 |
-| 2bit | magic `0x1A412743` | random | `twobit` **[VERIFY crate quality]** | M5 |
+| FASTA + `.fai` | index present | random | own `.fai` reader | M5 |
+| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | own `.fai` reader on `noodles-bgzf` | M5 |
+| 2bit | magic `0x1A412743` | random | own reader (versions 0 and 1) | M5 |
 | GenBank / EMBL | `LOCUS` / `ID` | sequential | `gb-io` | later / optional |
 
 - Format is sniffed from **content (magic bytes)**, not extension; `--input-format`
@@ -349,6 +349,15 @@ sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
 
 Before adding any crate: check maintenance status, license compatibility
 (MIT/Apache/BSD), and that it builds offline in the target environment.
+
+Decided 2026-12-08 (M5):
+- **2bit**: own reader from the public format description (UCSC FAQ), not the
+  `twobit` crate: that crate supports only version 0 (32-bit offsets, so files
+  over 4 GB fail) and reads one byte per call. Ours handles versions 0 and 1 and
+  either byte order, and decodes N and soft-mask blocks (soft-masked bases
+  become lowercase, so `--mask soft` applies as for FASTA).
+- **noodles** is pinned to the newest releases that support the MSRV (1.85):
+  the latest releases need Rust 1.91. Revisit when the MSRV is raised (M8).
 
 ---
 
@@ -418,8 +427,9 @@ provenance line `## <provenance>` precedes the header (§10.8).
 `##gff-version 3`, 1-based closed coords, source `cpgisle`.
 - Island type `CpG_island` (Sequence Ontology SO:0000307).
 - Shores/shelves/open sea/cluster: types `CpG_shore`, `CpG_shelf`, `open_sea`,
-  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms.
-  **[OPEN]**
+  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms
+  (decided 2026-12-08: readable in genome browsers; strict SO validators flag
+  them).
 - Attributes: `ID=…;Parent=…;cpg=…;gc=…;obs_exp=…;p_value=…`.
 
 ### 10.5 `json` / `ndjson`
@@ -433,7 +443,8 @@ GC / obs/exp / CpG density). Consecutive equal values are run-length merged.
 
 ### 10.7 Later
 bigBed / bigWig via the `bigtools` crate **[VERIFY]** (needs chrom sizes — we
-have them).
+have them); GenBank/EMBL input via `gb-io`. Both deferred from M5 (decided
+2026-12-08); BED and bedGraph output convert with `bedToBigBed`/`bedGraphToBigWig`.
 
 ### 10.8 Provenance
 Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
@@ -603,8 +614,8 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | CLI | `clap` (derive) |
 | Parallelism | `rayon`, `crossbeam-channel` |
 | FASTA parsing | `needletail` |
-| Indexed FASTA, BGZF | `noodles-fasta`, `noodles-bgzf`, `noodles-core` |
-| 2bit | `twobit` |
+| BGZF (bgzip input with `.gzi`, bgzip output) | `noodles-bgzf` (pinned for MSRV 1.85, §9) |
+| Indexed FASTA (`.fai`), 2bit | own readers (§9) |
 | Big files | `bigtools` (M5+) |
 | Stats (neg. binomial, incomplete beta) | `statrs` |
 | Serialization | `serde`, `serde_json`, `toml` |
