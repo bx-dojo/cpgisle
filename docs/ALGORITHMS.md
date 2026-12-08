@@ -49,6 +49,18 @@ element can merge across such a point), which bounds memory on long contigs.
 A property test checks the output against the formal definition (P1: every
 proper subsequence scores lower; P2: no proper supersequence satisfies P1).
 
+Chunking (M6, DESIGN §8.4). With prefix sums `P(0) = 0`,
+`P(j+1) = P(j) + x_j`, call `j` a *new minimum* if `P(j) ≤ P(i)` for all
+`i < j`. No maximal segment crosses a new minimum: a segment `[i, k]` with
+`i < j ≤ k` has the proper prefix `[i, j−1]` scoring `P(j) − P(i) ≤ 0`,
+violating P1. Hence supersequences crossing `j` never satisfy P1 either, and
+the maximal segments between two new minima are exactly those of the whole
+sequence. A new minimum of the whole sequence is a new minimum of any
+stretch containing it, so a piece solved on its own is exact between its
+first and last new minimum. The `reset` variant resets at every new minimum
+(its running sum there is `P(j) − P(last reset) ≤ 0`), so the same split
+applies. Property-tested: chunked == whole for both procedures.
+
 ### Filter (defaults; all configurable)
 - `L > 200` (verified: track description says "length greater than 200 bp"; the
   shortest island in both hg38 tables is 201 bp)
@@ -122,6 +134,15 @@ alone. `W` = window length (200).
    criteria"); otherwise keep them apart — *cpgisle reading of J*. Joined islands can join further.
 7. Keep islands with length `≥ min_length` (500).
 
+Chunking (M6, DESIGN §8.4): `ggf` windows pass on their own bases, so
+pieces unite their windows and regions are united across boundaries.
+`takai-jones` steps 1–4 depend only on the scan position, and a step only on
+its start (the first passing window at or after the position): pieces scan
+speculatively, and the true scan adopts a piece's steps from the first step
+whose search range `[from, start]` contains the true position, redoing the
+scan only where that position falls inside a speculative island. Step 6 runs
+over the reconciled islands. Property-tested: chunked == whole.
+
 ### Defaults
 | algorithm | W | min_length | min_gc | min_oe | comparisons | mode |
 |---|---|---|---|---|---|---|
@@ -180,8 +201,11 @@ clustering step.
 6. Keep clusters with `p_value < --max-p-value` (default `1e-5`; "a p-value below
    a given threshold"). No other filters in the paper.
 
-`chunk_overlap()`: safe with overlap = a few × `d_t` *only if* the statistics are
-fixed beforehand (computed over the whole contig or genome). Implement in M6.
+Chunking (M6, DESIGN §8.4): the threshold and `p` are fixed before
+clustering (contig scope: background counted in pieces and merged exactly,
+with the distance across each piece boundary added), so clusters are grouped
+per piece and the runs touching a boundary are joined when the distance
+across it is `≤ d_t`. Property-tested: chunked == whole.
 
 ### Validation (M3)
 Black-box comparison with the authors' `CpGcluster.pl` 2.0

@@ -10,8 +10,12 @@
 //! §3, §7. Clean-room implementation; the CpGcluster Perl code was not
 //! consulted.
 
+use std::ops::Range;
+
+use rayon::prelude::*;
 use statrs::function::gamma::ln_gamma;
 
+use crate::chunk::{map_pieces, pieces};
 use crate::detect::{DetectOutput, Detector, Evaluation, Evaluator, RawIsland, islands_are_valid};
 use crate::error::CoreError;
 use crate::seq::ContigView;
@@ -112,36 +116,94 @@ impl CpgclusterDetector {
     /// All clusters of `seq` (before the p-value filter) with their p-values,
     /// for a given background.
     pub fn clusters(&self, seq: &[u8], bg: Background) -> Vec<RawIsland> {
-        let mut out = Vec::new();
-        // (first C, last C, number of CpGs) of the open cluster.
-        let mut open: Option<(usize, usize, u64)> = None;
-        let mut prev: Option<usize> = None;
-        let mut close = |cluster: Option<(usize, usize, u64)>| {
-            if let Some((first, last, n)) = cluster.filter(|c| c.2 >= 2) {
-                out.push(cluster_island(first, last, n, bg.cpg_probability));
-            }
-        };
-        for (i, w) in seq.windows(2).enumerate() {
-            if w != b"CG" {
-                continue;
-            }
-            if let Some(p) = prev {
-                #[allow(clippy::cast_precision_loss)] // distances are far below 2^52
-                let d = (i - p - 1) as f64;
-                if d <= bg.threshold {
-                    open = Some(match open {
-                        Some((first, _, n)) => (first, i, n + 1),
-                        None => (p, i, 2),
-                    });
-                } else {
-                    close(open.take());
+        self.clusters_chunked(seq, bg, 0)
+    }
+
+    /// [`Self::clusters`] over pieces of `chunk_size` positions in parallel
+    /// (`0` = one piece). Each piece groups its CpGs into runs and keeps its
+    /// first and last run even when they hold a single CpG; a piece's first
+    /// run joins the last run so far when the distance between them is
+    /// within the threshold. The threshold is fixed beforehand, so this is
+    /// exactly the sequential grouping.
+    pub fn clusters_chunked(&self, seq: &[u8], bg: Background, chunk_size: u64) -> Vec<RawIsland> {
+        let positions = seq.len().saturating_sub(1);
+        let parts = map_pieces(&pieces(positions, chunk_size), |r| {
+            runs(seq, r, bg.threshold)
+        });
+        let mut all: Vec<Run> = Vec::new();
+        for part in parts {
+            let mut part = part.into_iter();
+            if let Some(first) = part.next() {
+                match all.last_mut() {
+                    Some(prev) if within(first.first - prev.last - 1, bg.threshold) => {
+                        prev.last = first.last;
+                        prev.n += first.n;
+                    }
+                    _ => all.push(first),
                 }
             }
-            prev = Some(i);
+            all.extend(part);
         }
-        close(open);
-        out
+        let island = |r: &Run| cluster_island(r.first, r.last, r.n, bg.cpg_probability);
+        let kept = all.into_iter().filter(|r| r.n >= 2);
+        if chunk_size == 0 {
+            kept.map(|r| island(&r)).collect()
+        } else {
+            kept.collect::<Vec<_>>().par_iter().map(island).collect()
+        }
     }
+}
+
+/// Consecutive CpGs (positions of their C's) with every distance within the
+/// threshold.
+#[derive(Debug, Clone, Copy)]
+struct Run {
+    first: usize,
+    last: usize,
+    n: u64,
+}
+
+/// Whether a distance between neighbouring CpGs joins them (inclusive).
+#[allow(clippy::cast_precision_loss)] // distances are far below 2^52
+fn within(d: usize, threshold: f64) -> bool {
+    d as f64 <= threshold
+}
+
+/// Runs of the CpGs starting at `positions`: every run of two or more, plus
+/// the first and last run even if they hold one CpG (they may continue into
+/// the neighbouring pieces).
+fn runs(seq: &[u8], positions: Range<usize>, threshold: f64) -> Vec<Run> {
+    let mut out = Vec::new();
+    let mut open: Option<Run> = None;
+    if positions.is_empty() {
+        return out;
+    }
+    let base = positions.start;
+    for (j, w) in seq[base..=positions.end].windows(2).enumerate() {
+        if w != b"CG" {
+            continue;
+        }
+        let i = base + j;
+        match &mut open {
+            Some(r) if within(i - r.last - 1, threshold) => {
+                r.last = i;
+                r.n += 1;
+            }
+            _ => {
+                let closed = open.replace(Run {
+                    first: i,
+                    last: i,
+                    n: 1,
+                });
+                // (let-chains need Rust 1.88; MSRV is 1.85)
+                if let Some(r) = closed.filter(|r| r.n >= 2 || out.is_empty()) {
+                    out.push(r);
+                }
+            }
+        }
+    }
+    out.extend(open);
+    out
 }
 
 /// The island of a cluster `[first, last + 2)` with `n` CpGs.
@@ -249,9 +311,23 @@ impl Detector for CpgclusterDetector {
     }
 
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError> {
+        self.detect_chunked(view, 0)
+    }
+
+    /// The contig background is counted in parallel pieces
+    /// ([`CpgBackground::scan_chunked`]), then clusters are grouped in
+    /// pieces and joined across boundaries
+    /// ([`CpgclusterDetector::clusters_chunked`]).
+    fn detect_chunked(
+        &self,
+        view: &ContigView,
+        chunk_size: u64,
+    ) -> Result<DetectOutput, CoreError> {
         let seq = view.seq;
         let bg = match (self.params.scope, self.prepared) {
-            (StatsScope::Contig, _) => self.background(&CpgBackground::scan(seq)),
+            (StatsScope::Contig, _) => {
+                self.background(&CpgBackground::scan_chunked(seq, chunk_size))
+            }
             (StatsScope::Genome, true) => self.genome,
             (StatsScope::Genome, false) => {
                 return Err(CoreError::InvalidParameter(
@@ -260,7 +336,7 @@ impl Detector for CpgclusterDetector {
             }
         };
         let islands: Vec<RawIsland> = bg.map_or_else(Vec::new, |bg| {
-            self.clusters(seq, bg)
+            self.clusters_chunked(seq, bg, chunk_size)
                 .into_iter()
                 .filter(|c| c.p_value.is_some_and(|p| p < self.params.max_p_value))
                 .collect()
@@ -277,6 +353,7 @@ impl Detector for CpgclusterDetector {
 #[allow(clippy::cast_possible_truncation, clippy::cast_precision_loss)] // small test data
 mod tests {
     use super::*;
+    use crate::chunk::mosaic;
     use proptest::prelude::*;
     use statrs::function::beta::beta_reg;
 
@@ -400,6 +477,8 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
         #[test]
         fn clusters_match_brute_force(
             seq in proptest::collection::vec(prop_oneof![
@@ -414,6 +493,29 @@ mod tests {
                 (c.start, c.end, n as u64)
             }).collect();
             prop_assert_eq!(got, brute_clusters(&seq, threshold));
+        }
+
+        /// Chunked detection equals whole-contig detection (contig-scope
+        /// background counted in pieces, clusters joined across pieces).
+        #[test]
+        fn chunked_equals_whole(
+            seq in mosaic(),
+            percentile in 0.0f64..=100.0,
+            max_p in prop_oneof![Just(1.0), Just(0.5), Just(1e-3)],
+            chunk in 1u64..50,
+        ) {
+            let d = CpgclusterDetector::new(CpgclusterParams {
+                distance_percentile: percentile,
+                max_p_value: max_p,
+                ..CpgclusterParams::default()
+            })
+            .unwrap();
+            prop_assert_eq!(
+                CpgBackground::scan_chunked(&seq, chunk),
+                CpgBackground::scan(&seq)
+            );
+            let view = ContigView::whole("t", &seq);
+            prop_assert_eq!(d.detect_chunked(&view, chunk).unwrap(), d.detect(&view).unwrap());
         }
     }
 }

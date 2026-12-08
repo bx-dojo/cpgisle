@@ -1,5 +1,9 @@
 //! Composition counting and observed/expected CpG formulas (DESIGN §5).
 
+use std::ops::Range;
+
+use crate::chunk::{map_pieces, pieces};
+
 /// Formula for the observed/expected CpG ratio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ObsExpFormula {
@@ -70,6 +74,19 @@ impl Composition {
             n: counts[b'N' as usize],
             cpg,
         }
+    }
+
+    /// [`Self::count`] over pieces of `chunk_size` bases in parallel
+    /// (`0` = one piece), adding the CpGs that span piece boundaries.
+    pub fn count_chunked(seq: &[u8], chunk_size: u64) -> Self {
+        let parts = pieces(seq.len(), chunk_size);
+        let counts = map_pieces(&parts, |r| Self::count(&seq[r]));
+        let mut k = Self::default();
+        for (r, part) in parts.iter().zip(&counts) {
+            k.merge(part);
+            k.cpg += u64::from(r.start > 0 && seq[r.start - 1] == b'C' && seq[r.start] == b'G');
+        }
+        k
     }
 
     /// Add another region's counts (CpGs spanning the junction are not added).
@@ -208,20 +225,28 @@ pub struct CpgBackground {
 impl CpgBackground {
     /// Scan a normalized sequence.
     pub fn scan(seq: &[u8]) -> Self {
+        Self::scan_chunked(seq, 0)
+    }
+
+    /// [`Self::scan`] over pieces of `chunk_size` dinucleotide positions in
+    /// parallel (`0` = one piece). Counts add up; the distance from the last
+    /// CpG of the pieces so far to the first CpG of the next piece is added
+    /// when they are merged, so the result is identical.
+    pub fn scan_chunked(seq: &[u8], chunk_size: u64) -> Self {
+        let positions = seq.len().saturating_sub(1);
+        let parts = map_pieces(&pieces(positions, chunk_size), |r| ScanPart::scan(seq, r));
         let mut bg = Self::default();
-        let mut valid = 0u64;
-        let mut forced = 0u64;
+        let (mut valid, mut forced) = (0u64, 0u64);
         let mut last_c: Option<usize> = None;
-        for (i, w) in seq.windows(2).enumerate() {
-            valid += u64::from(w[0] != b'N' && w[1] != b'N');
-            if w == b"CG" {
-                bg.cpg += 1;
-                forced += u64::from(seq.get(i + 2).is_some_and(|&b| b != b'N'));
-                if let Some(prev) = last_c {
-                    bg.distances.add((i - prev - 1) as u64);
-                }
-                last_c = Some(i);
+        for part in parts {
+            if let (Some(prev), Some(first)) = (last_c, part.first_c) {
+                bg.distances.add((first - prev - 1) as u64);
             }
+            last_c = part.last_c.or(last_c);
+            bg.distances.merge(&part.distances);
+            bg.cpg += part.cpg;
+            valid += part.valid;
+            forced += part.forced;
         }
         bg.independent = valid - forced;
         bg
@@ -241,6 +266,54 @@ impl CpgBackground {
     }
 }
 
+/// Background counts of the dinucleotide positions of one piece.
+struct ScanPart {
+    distances: DistanceHistogram,
+    cpg: u64,
+    /// Dinucleotides without `N`.
+    valid: u64,
+    /// CpGs followed by a base other than `N`.
+    forced: u64,
+    first_c: Option<usize>,
+    last_c: Option<usize>,
+}
+
+impl ScanPart {
+    /// Count the dinucleotides starting at `positions` (the bases after them
+    /// may lie outside the range).
+    fn scan(seq: &[u8], positions: Range<usize>) -> Self {
+        let mut distances = DistanceHistogram::default();
+        // Counters in locals (not fields next to the histogram), so they
+        // stay in registers.
+        let (mut cpg, mut valid, mut forced) = (0u64, 0u64, 0u64);
+        let (mut first_c, mut last_c) = (None, None::<usize>);
+        if !positions.is_empty() {
+            let base = positions.start;
+            for (j, w) in seq[base..=positions.end].windows(2).enumerate() {
+                valid += u64::from(w[0] != b'N' && w[1] != b'N');
+                if w == b"CG" {
+                    let i = base + j;
+                    cpg += 1;
+                    forced += u64::from(seq.get(i + 2).is_some_and(|&b| b != b'N'));
+                    if let Some(prev) = last_c {
+                        distances.add((i - prev - 1) as u64);
+                    }
+                    first_c.get_or_insert(i);
+                    last_c = Some(i);
+                }
+            }
+        }
+        Self {
+            distances,
+            cpg,
+            valid,
+            forced,
+            first_c,
+            last_c,
+        }
+    }
+}
+
 /// Composition of one contig, as gathered by the genome-stats pre-pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContigStats {
@@ -255,10 +328,16 @@ pub struct ContigStats {
 impl ContigStats {
     /// Count everything over a normalized sequence.
     pub fn compute(name: &str, seq: &[u8]) -> Self {
+        Self::compute_chunked(name, seq, 0)
+    }
+
+    /// [`Self::compute`] over pieces of `chunk_size` bases in parallel
+    /// (identical result).
+    pub fn compute_chunked(name: &str, seq: &[u8], chunk_size: u64) -> Self {
         Self {
             name: name.to_owned(),
-            composition: Composition::count(seq),
-            background: CpgBackground::scan(seq),
+            composition: Composition::count_chunked(seq, chunk_size),
+            background: CpgBackground::scan_chunked(seq, chunk_size),
         }
     }
 }
@@ -477,5 +556,19 @@ mod tests {
         assert_eq!(a.total(), 5);
         assert_eq!(a.percentile(50.0), Some(3.0));
         assert_eq!(DistanceHistogram::default().percentile(50.0), None);
+    }
+
+    proptest::proptest! {
+        #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        /// Chunked counting equals whole-sequence counting.
+        #[test]
+        fn chunked_counts_equal_whole(seq in crate::chunk::mosaic(), chunk in 1u64..50) {
+            proptest::prop_assert_eq!(Composition::count_chunked(&seq, chunk), Composition::count(&seq));
+            proptest::prop_assert_eq!(
+                ContigStats::compute_chunked("t", &seq, chunk),
+                ContigStats::compute("t", &seq)
+            );
+        }
     }
 }

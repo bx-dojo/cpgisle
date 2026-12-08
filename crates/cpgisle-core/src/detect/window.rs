@@ -9,6 +9,9 @@
 //! Clean-room implementation; no code from EMBOSS, the CpG Island Searcher or
 //! other tools was consulted.
 
+use rayon::prelude::*;
+
+use crate::chunk::{map_pieces, pieces};
 use crate::detect::{DetectOutput, Detector, Evaluation, Evaluator, RawIsland, islands_are_valid};
 use crate::error::CoreError;
 use crate::seq::ContigView;
@@ -54,6 +57,7 @@ impl Criteria {
     /// `(C + G) / length` (N included in the length), as in
     /// [`crate::region::IslandStats`].
     #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
+    #[inline]
     pub fn passes(&self, k: &Composition) -> bool {
         if k.length == 0 {
             return false;
@@ -129,6 +133,10 @@ impl<'a> WindowScan<'a> {
 impl Iterator for WindowScan<'_> {
     type Item = (usize, Composition);
 
+    // Always inlined: the counts then stay in registers in the scanning
+    // loops (measured: without it `ggf` ran three times slower).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
         let (seq, w, i) = (self.seq, self.w, self.next);
         if i + w > seq.len() {
@@ -216,23 +224,43 @@ impl GgfDetector {
     /// Passing windows united into regions (overlapping or adjacent windows
     /// join), before the length filter.
     pub fn united_regions(&self, seq: &[u8]) -> Vec<(u64, u64)> {
+        self.united_chunked(seq, 0)
+    }
+
+    /// [`Self::united_regions`] over pieces of `chunk_size` window starts in
+    /// parallel: whether a window passes depends on its own bases only, so
+    /// each piece unites its windows and the pieces' regions are united
+    /// across the boundaries with the same rule.
+    fn united_chunked(&self, seq: &[u8], chunk_size: u64) -> Vec<(u64, u64)> {
         let w = crate::region::to_usize(self.params.window);
-        let mut regions: Vec<(u64, u64)> = Vec::new();
-        for (i, k) in WindowScan::new(seq, w) {
-            if !self.params.criteria.passes(&k) {
-                continue;
+        let starts = (seq.len() + 1).saturating_sub(w);
+        let per_piece = map_pieces(&pieces(starts, chunk_size), |r| {
+            let mut regions: Vec<(u64, u64)> = Vec::new();
+            for (i, k) in WindowScan::starting_at(seq, w, r.start).take(r.len()) {
+                if self.params.criteria.passes(&k) {
+                    unite(&mut regions, (i as u64, (i + w) as u64));
+                }
             }
-            let (s, e) = (i as u64, (i + w) as u64);
-            match regions.last_mut() {
-                Some(last) if s <= last.1 => last.1 = e,
-                _ => regions.push((s, e)),
-            }
+            regions
+        });
+        let mut regions = Vec::new();
+        for r in per_piece.into_iter().flatten() {
+            unite(&mut regions, r);
         }
         regions
     }
 
     fn length_ok(&self, len: u64) -> bool {
         self.params.length_cmp.holds(len, self.params.min_length)
+    }
+}
+
+/// Append `(s, e)` to sorted `regions`, joining it to the last region if
+/// they overlap or touch.
+fn unite(regions: &mut Vec<(u64, u64)>, (s, e): (u64, u64)) {
+    match regions.last_mut() {
+        Some(last) if s <= last.1 => last.1 = last.1.max(e),
+        _ => regions.push((s, e)),
     }
 }
 
@@ -296,17 +324,33 @@ impl Detector for GgfDetector {
     }
 
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError> {
+        self.detect_chunked(view, 0)
+    }
+
+    /// Regions are united across pieces ([`GgfDetector::united_regions`]);
+    /// the length filter and re-evaluation judge each region on its own.
+    fn detect_chunked(
+        &self,
+        view: &ContigView,
+        chunk_size: u64,
+    ) -> Result<DetectOutput, CoreError> {
         let seq = view.seq;
-        let islands: Vec<RawIsland> = self
-            .united_regions(seq)
+        let regions = self.united_chunked(seq, chunk_size);
+        let judge = |&(s, e): &(u64, u64)| {
+            if self.params.reevaluate {
+                trim(seq, &self.params.criteria, s, e, |l| self.length_ok(l))
+            } else {
+                self.length_ok(e - s).then_some((s, e))
+            }
+        };
+        let kept: Vec<Option<(u64, u64)>> = if chunk_size == 0 {
+            regions.iter().map(judge).collect()
+        } else {
+            regions.par_iter().map(judge).collect()
+        };
+        let islands: Vec<RawIsland> = kept
             .into_iter()
-            .filter_map(|(s, e)| {
-                if self.params.reevaluate {
-                    trim(seq, &self.params.criteria, s, e, |l| self.length_ok(l))
-                } else {
-                    self.length_ok(e - s).then_some((s, e))
-                }
-            })
+            .flatten()
             .map(|(start, end)| RawIsland {
                 start,
                 end,
@@ -320,6 +364,19 @@ impl Detector for GgfDetector {
             track: None,
         })
     }
+}
+
+/// One pass of the Takai–Jones scan (steps 1–4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Step {
+    /// Scan position the search started from.
+    from: usize,
+    /// Start of the first passing window at or after `from`.
+    start: usize,
+    /// Island end before trimming; the scan resumes here.
+    end: usize,
+    /// The trimmed island (`None` if trimming dropped it).
+    island: Option<(u64, u64)>,
 }
 
 /// Parameters of `takai-jones`.
@@ -394,35 +451,101 @@ impl TakaiJonesDetector {
 
     /// Steps 1–5: islands before joining, sorted and non-overlapping.
     pub fn candidates(&self, seq: &[u8]) -> Vec<(u64, u64)> {
+        self.steps_chunked(seq, 0)
+            .into_iter()
+            .filter_map(|st| st.island)
+            .collect()
+    }
+
+    /// Steps 1–4 from scan position `from`: the first passing window
+    /// starting in `[from, limit)` (none → `None`), extended, closed and
+    /// trimmed. The scan resumes at the returned step's `end`.
+    fn step(&self, seq: &[u8], from: usize, limit: usize) -> Option<Step> {
         let w = crate::region::to_usize(self.params.window);
         let len = seq.len();
-        let mut out = Vec::new();
-        let mut from = 0;
-        while from + w <= len {
-            // (A) Slide 1 bp at a time until a window passes.
-            let Some((start, _)) =
-                WindowScan::starting_at(seq, w, from).find(|(_, k)| self.window_passes(k))
-            else {
-                break;
-            };
-            // (B–D) Jump by the window length while the next window passes.
-            let mut last = start;
-            while last + 2 * w <= len
-                && self.window_passes(&Composition::count(&seq[last + w..last + 2 * w]))
-            {
-                last += w;
+        if from + w > len {
+            return None;
+        }
+        // (A) Slide 1 bp at a time until a window passes.
+        let (start, _) = WindowScan::starting_at(seq, w, from)
+            .take(limit.saturating_sub(from))
+            .find(|(_, k)| self.window_passes(k))?;
+        // (B–D) Jump by the window length while the next window passes.
+        let mut last = start;
+        while last + 2 * w <= len
+            && self.window_passes(&Composition::count(&seq[last + w..last + 2 * w]))
+        {
+            last += w;
+        }
+        // (E) Shift the following window back toward 5' until it passes.
+        let end = self.step_back(seq, last, (last + w).min(len - w), w) + w;
+        // (G, H) Evaluate the whole island; trim both ends until it passes.
+        let island = trim(seq, &self.params.criteria, start as u64, end as u64, |l| {
+            l >= w as u64
+        });
+        Some(Step {
+            from,
+            start,
+            end,
+            island,
+        })
+    }
+
+    /// Every step of the scan (steps 1–5), with the window starts split into
+    /// pieces of `chunk_size` scanned in parallel (`0` = one piece).
+    ///
+    /// Each piece is scanned speculatively from its first position, taking
+    /// only islands whose first window starts inside the piece. A step is
+    /// determined by its start alone, and its start is the first passing
+    /// window at or after the scan position. So when the true scan position
+    /// `r` lies in a speculative step's search range `[from, start]`, that
+    /// step and all later ones of the piece are the true ones; when `r` is
+    /// at or before the piece start, no window passes between `r` and the
+    /// piece (the previous piece searched there). Only where `r` falls inside
+    /// a speculative island is the scan redone from `r`, until it meets a
+    /// search range again.
+    fn steps_chunked(&self, seq: &[u8], chunk_size: u64) -> Vec<Step> {
+        let w = crate::region::to_usize(self.params.window);
+        let starts = (seq.len() + 1).saturating_sub(w);
+        let parts = pieces(starts, chunk_size);
+        let speculative = map_pieces(&parts, |r| {
+            let mut steps = Vec::new();
+            let mut from = r.start;
+            while let Some(st) = self.step(seq, from, r.end) {
+                from = st.end;
+                steps.push(st);
             }
-            // (E) Shift the following window back toward 5' until it passes.
-            let end = self.step_back(seq, last, (last + w).min(len - w), w) + w;
-            // (G, H) Evaluate the whole island; trim both ends until it passes.
-            out.extend(trim(
-                seq,
-                &self.params.criteria,
-                start as u64,
-                end as u64,
-                |l| l >= w as u64,
-            ));
-            from = end;
+            (steps, from)
+        });
+        let mut out = Vec::new();
+        // True scan position; invariant when moving to piece k with
+        // `r < parts[k].start`: no window starting in `[r, parts[k].start)`
+        // passes.
+        let mut r = 0;
+        let mut k = 0;
+        while k < parts.len() {
+            let (piece, (steps, last_from)) = (&parts[k], &speculative[k]);
+            if r >= piece.end {
+                k += 1;
+                continue;
+            }
+            let sync = if r <= piece.start {
+                Some(0)
+            } else {
+                steps.iter().position(|st| st.from <= r && r <= st.start)
+            };
+            if let Some(j) = sync {
+                out.extend_from_slice(&steps[j..]);
+                r = r.max(*last_from);
+                k += 1;
+            } else if r >= *last_from {
+                k += 1; // no window passes in [r, piece.end)
+            } else if let Some(st) = self.step(seq, r, piece.end) {
+                r = st.end; // r was inside a speculative island
+                out.push(st);
+            } else {
+                k += 1;
+            }
         }
         out
     }
@@ -486,10 +609,26 @@ impl Detector for TakaiJonesDetector {
     }
 
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError> {
+        self.detect_chunked(view, 0)
+    }
+
+    /// Steps 1–5 are scanned in parallel pieces and reconciled exactly
+    /// ([`TakaiJonesDetector::steps_chunked`]); joining (step 6) runs over
+    /// the reconciled islands.
+    fn detect_chunked(
+        &self,
+        view: &ContigView,
+        chunk_size: u64,
+    ) -> Result<DetectOutput, CoreError> {
         let seq = view.seq;
         let p = &self.params;
+        let candidates = self
+            .steps_chunked(seq, chunk_size)
+            .into_iter()
+            .filter_map(|st| st.island)
+            .collect();
         let islands: Vec<RawIsland> = self
-            .join(seq, self.candidates(seq))
+            .join(seq, candidates)
             .into_iter()
             .filter(|&(s, e)| p.length_cmp.holds(e - s, p.min_length))
             .map(|(start, end)| RawIsland {
@@ -511,6 +650,7 @@ impl Detector for TakaiJonesDetector {
 #[allow(clippy::cast_possible_truncation)] // test sequences are short
 mod tests {
     use super::*;
+    use crate::chunk::mosaic;
     use proptest::prelude::*;
 
     fn detect(d: &GgfDetector, seq: &[u8]) -> Vec<(u64, u64)> {
@@ -746,6 +886,8 @@ mod tests {
     }
 
     proptest! {
+        #![proptest_config(ProptestConfig::with_cases(512))]
+
         #[test]
         fn union_matches_brute_force(
             seq in proptest::collection::vec(prop_oneof![
@@ -801,6 +943,47 @@ mod tests {
                 prop_assert!(d.params.criteria.passes(&k));
                 prop_assert!(e - s >= min_length.max(w));
             }
+        }
+
+        /// Chunked `ggf` equals whole-contig `ggf` for any chunk size,
+        /// with and without re-evaluation.
+        #[test]
+        fn ggf_chunked_equals_whole(
+            seq in mosaic(),
+            w in 2u64..30,
+            min_gc in 0.3f64..0.8,
+            min_oe in 0.0f64..1.5,
+            reevaluate in any::<bool>(),
+            chunk in 1u64..50,
+        ) {
+            let mut d = small(w, min_gc, min_oe);
+            d.params.reevaluate = reevaluate;
+            let view = ContigView::whole("t", &seq);
+            prop_assert_eq!(d.detect_chunked(&view, chunk).unwrap(), d.detect(&view).unwrap());
+        }
+
+        /// Chunked `takai-jones` equals the whole-contig scan for any chunk
+        /// size: islands cross piece boundaries, span several pieces, and
+        /// trimming or the 5' step-back makes speculative scans disagree.
+        #[test]
+        fn takai_jones_chunked_equals_whole(
+            seq in mosaic(),
+            w in 2u64..30,
+            min_gc in 0.3f64..0.7,
+            min_oe in 0.0f64..1.2,
+            min_cpg in 0u64..4,
+            join_gap in 0u64..30,
+            chunk in 1u64..50,
+        ) {
+            let mut d = tj(w, min_cpg, join_gap, 0);
+            d.params.criteria.min_gc = min_gc;
+            d.params.criteria.min_obs_exp = min_oe;
+            let view = ContigView::whole("t", &seq);
+            let found = |c| -> Vec<_> {
+                d.steps_chunked(&seq, c).iter().map(|st| (st.start, st.end, st.island)).collect()
+            };
+            prop_assert_eq!(found(chunk), found(0));
+            prop_assert_eq!(d.detect_chunked(&view, chunk).unwrap(), d.detect(&view).unwrap());
         }
     }
 }

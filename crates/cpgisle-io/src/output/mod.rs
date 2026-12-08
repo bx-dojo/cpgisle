@@ -125,23 +125,36 @@ pub fn is_bgzip_path(path: &std::path::Path) -> bool {
 /// BGZF (bgzip) compression of a byte stream, so the output can be indexed
 /// with tabix. `flush` finishes the stream (last block and the EOF marker)
 /// and reports its errors; writers flush exactly once, at the end.
-pub struct BgzfOutput<W: Write> {
-    inner: Option<bgzf::io::Writer<W>>,
+///
+/// With more than one thread, blocks are compressed in parallel. Blocks are
+/// cut at the same places and compressed at the same level either way, so
+/// the bytes are identical for any number of threads.
+pub struct BgzfOutput<W: Write + Send + 'static> {
+    inner: Option<Bgzf<W>>,
 }
 
-impl<W: Write> BgzfOutput<W> {
-    /// Compress into `out`.
-    pub fn new(out: W) -> Self {
-        Self {
-            inner: Some(bgzf::io::Writer::new(out)),
-        }
+enum Bgzf<W: Write + Send + 'static> {
+    Single(bgzf::io::Writer<W>),
+    Parallel(bgzf::io::MultithreadedWriter<W>),
+}
+
+impl<W: Write + Send + 'static> BgzfOutput<W> {
+    /// Compress into `out`, using `threads` compression threads (≤ 1: on the
+    /// calling thread).
+    pub fn new(out: W, threads: usize) -> Self {
+        let inner = match std::num::NonZero::new(threads).filter(|n| n.get() > 1) {
+            Some(n) => Bgzf::Parallel(bgzf::io::MultithreadedWriter::with_worker_count(n, out)),
+            None => Bgzf::Single(bgzf::io::Writer::new(out)),
+        };
+        Self { inner: Some(inner) }
     }
 }
 
-impl<W: Write> Write for BgzfOutput<W> {
+impl<W: Write + Send + 'static> Write for BgzfOutput<W> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match &mut self.inner {
-            Some(w) => w.write(buf),
+            Some(Bgzf::Single(w)) => w.write(buf),
+            Some(Bgzf::Parallel(w)) => w.write(buf),
             None => Err(io::Error::other(
                 "write after the bgzip stream was finished",
             )),
@@ -150,7 +163,8 @@ impl<W: Write> Write for BgzfOutput<W> {
 
     fn flush(&mut self) -> io::Result<()> {
         match self.inner.take() {
-            Some(w) => w.finish()?.flush(),
+            Some(Bgzf::Single(w)) => w.finish()?.flush(),
+            Some(Bgzf::Parallel(mut w)) => w.finish()?.flush(),
             None => Ok(()),
         }
     }

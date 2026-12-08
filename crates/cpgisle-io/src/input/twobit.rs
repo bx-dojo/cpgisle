@@ -23,7 +23,9 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use super::{ContigInfo, RandomAccess, RawContig};
+use cpgisle_core::seq::{MaskPolicy, NormalizeReport, normalize};
+
+use super::{Contig, ContigInfo, RandomAccess, RawContig, load_pieces};
 use crate::error::IoError;
 
 /// 2bit signature.
@@ -190,15 +192,48 @@ impl RandomAccess for TwoBitFile {
     }
 
     fn read(&self, i: usize) -> Result<RawContig, IoError> {
-        let name = &self.contigs[i].name;
-        let parse = |msg: &str| IoError::Parse {
+        let Contig { name, seq, .. } = self.load(i, 0, None)?;
+        Ok(RawContig { name, seq })
+    }
+
+    fn read_normalized(
+        &self,
+        i: usize,
+        mask: MaskPolicy,
+        chunk_size: u64,
+    ) -> Result<Contig, IoError> {
+        self.load(i, chunk_size, Some(mask))
+    }
+}
+
+/// The header of a sequence record.
+struct Record {
+    len: usize,
+    n_blocks: Vec<(usize, usize)>,
+    mask_blocks: Vec<(usize, usize)>,
+    /// File offset of the packed bases.
+    packed: u64,
+}
+
+impl TwoBitFile {
+    fn parse_error(&self, i: usize, msg: &str) -> IoError {
+        IoError::Parse {
             input: self.input.clone(),
-            msg: format!("sequence {name}: {msg}"),
-        };
-        let mut file = File::open(&self.path).map_err(|source| IoError::Open {
+            msg: format!("sequence {}: {msg}", self.contigs[i].name),
+        }
+    }
+
+    fn open_file(&self) -> Result<File, IoError> {
+        File::open(&self.path).map_err(|source| IoError::Open {
             path: self.input.clone(),
             source,
-        })?;
+        })
+    }
+
+    /// Read the record header of sequence `i` (length and blocks).
+    fn record(&self, i: usize) -> Result<Record, IoError> {
+        let parse = |msg: &str| self.parse_error(i, msg);
+        let mut file = self.open_file()?;
         file.seek(SeekFrom::Start(self.offsets[i]))?;
         let mut ints = Ints {
             r: BufReader::new(file),
@@ -230,27 +265,69 @@ impl RandomAccess for TwoBitFile {
         };
         let n_blocks = blocks("N")?;
         let mask_blocks = blocks("mask")?;
-        let _reserved = ints.u32().map_err(truncated)?;
-        let mut packed = vec![0u8; len.div_ceil(4)];
-        ints.r.read_exact(&mut packed).map_err(truncated)?;
+        // dnaSize, two block counts, the blocks, reserved.
+        let header = 4 * (4 + 2 * (n_blocks.len() + mask_blocks.len())) as u64;
+        Ok(Record {
+            len,
+            n_blocks,
+            mask_blocks,
+            packed: self.offsets[i] + header,
+        })
+    }
 
-        let mut seq = vec![0u8; len];
-        let (whole, tail) = seq.split_at_mut(len / 4 * 4);
-        for (chunk, &byte) in whole.chunks_exact_mut(4).zip(&packed) {
+    /// Decode bases `[start, start + out.len())` (`start` a multiple of 4)
+    /// of sequence `i` into `out`, applying its blocks, then normalize them
+    /// with `mask`.
+    fn fill(
+        &self,
+        i: usize,
+        rec: &Record,
+        start: usize,
+        out: &mut [u8],
+        mask: Option<MaskPolicy>,
+    ) -> Result<NormalizeReport, IoError> {
+        debug_assert_eq!(start % 4, 0);
+        let end = start + out.len();
+        let mut file = self.open_file()?;
+        file.seek(SeekFrom::Start(rec.packed + (start / 4) as u64))?;
+        let mut packed = vec![0u8; out.len().div_ceil(4)];
+        file.read_exact(&mut packed)
+            .map_err(|_| self.parse_error(i, "truncated record"))?;
+        let whole = out.len() / 4 * 4;
+        let (body, tail) = out.split_at_mut(whole);
+        for (chunk, &byte) in body.chunks_exact_mut(4).zip(&packed) {
             chunk.copy_from_slice(&DECODE[usize::from(byte)]);
         }
-        if let Some(&last) = packed.get(len / 4) {
+        if let Some(&last) = packed.get(whole / 4) {
             tail.copy_from_slice(&DECODE[usize::from(last)][..tail.len()]);
         }
-        for (s, e) in mask_blocks {
-            seq[s..e].make_ascii_lowercase();
+        let clip = |&(s, e): &(usize, usize)| (s.max(start), e.min(end));
+        for (s, e) in rec.mask_blocks.iter().map(clip).filter(|(s, e)| s < e) {
+            out[s - start..e - start].make_ascii_lowercase();
         }
-        for (s, e) in n_blocks {
-            seq[s..e].fill(b'N');
+        for (s, e) in rec.n_blocks.iter().map(clip).filter(|(s, e)| s < e) {
+            out[s - start..e - start].fill(b'N');
         }
-        Ok(RawContig {
-            name: name.clone(),
+        Ok(mask.map(|m| normalize(out, m)).unwrap_or_default())
+    }
+
+    /// Sequence `i`, decoded in pieces of `chunk_size` bases in parallel and
+    /// normalized if `mask` is given.
+    fn load(&self, i: usize, chunk_size: u64, mask: Option<MaskPolicy>) -> Result<Contig, IoError> {
+        let rec = self.record(i)?;
+        let (seq, report) = load_pieces(rec.len, chunk_size, |start, out| {
+            self.fill(
+                i,
+                &rec,
+                usize::try_from(start).unwrap_or(usize::MAX),
+                out,
+                mask,
+            )
+        })?;
+        Ok(Contig {
+            name: self.contigs[i].name.clone(),
             seq,
+            report,
         })
     }
 }
@@ -387,6 +464,15 @@ pub(crate) mod tests {
                         .map(|&b| if b == b'n' { b'N' } else { b })
                         .collect();
                     assert_eq!(raw.seq, want, "{name} v{version} be={big_endian}");
+                }
+                // Decoding in pieces gives the same normalized sequences.
+                for (i, raw) in got.iter().enumerate() {
+                    for mask in [MaskPolicy::Ignore, MaskPolicy::SoftToN] {
+                        let want = raw.clone().normalize(mask);
+                        for chunk in [0, 1, 4, 5, 8, 100] {
+                            assert_eq!(tb.read_normalized(i, mask, chunk).unwrap(), want);
+                        }
+                    }
                 }
             }
         }

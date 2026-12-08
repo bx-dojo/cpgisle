@@ -28,6 +28,10 @@ use crate::cli::{
     ProfileArgs, SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
 };
 
+/// Default `--chunk-size` (DESIGN §8.4, §11); also used by `stats` and
+/// `annotate`, which have no such option.
+pub const DEFAULT_CHUNK_SIZE: u64 = 10_000_000;
+
 /// A usage error, reported like clap's own errors (exit code 2).
 #[derive(Debug)]
 pub struct UsageError {
@@ -254,7 +258,7 @@ impl RunConfig {
             .map_err(|e| UsageError::invalid(e.to_string()))?;
         let s = &c.sequence;
         check_stdin(&c.inputs)?;
-        let pipeline = pipeline_options(&c.annotation, formula, true)?;
+        let pipeline = pipeline_options(&c.annotation, formula, true, c.performance.chunk_size)?;
         let output = output_config(&c.output, &pipeline, alg.name())?;
         let mut cfg = Self {
             inputs: c.inputs.clone(),
@@ -359,7 +363,7 @@ impl AnnotateConfig {
             (None, None) => unreachable!("clap requires --genome or --chrom-sizes"),
         };
         let formula = obs_exp_formula(a.statistics.obs_exp_formula);
-        let pipeline = pipeline_options(&a.annotation, formula, false)?;
+        let pipeline = pipeline_options(&a.annotation, formula, false, DEFAULT_CHUNK_SIZE)?;
         let output = output_config(&a.output, &pipeline, "annotate")?;
         let mut cfg = Self {
             islands: a.islands.clone(),
@@ -421,6 +425,8 @@ pub struct StatsConfig {
     pub provenance: Option<String>,
     /// Worker threads (0 = all cores).
     pub threads: usize,
+    /// Bases per piece of parallel work on a contig (0 = whole contigs).
+    pub chunk_size: u64,
 }
 
 impl StatsConfig {
@@ -439,6 +445,7 @@ impl StatsConfig {
             output: output_path(a.output.as_ref()),
             provenance: None,
             threads: a.threads,
+            chunk_size: DEFAULT_CHUNK_SIZE,
         };
         if !a.no_header {
             let mut s = format!("cpgisle {} stats", env!("CARGO_PKG_VERSION"));
@@ -486,6 +493,9 @@ pub struct ProfileConfig {
     pub track_line: bool,
     /// Worker threads (0 = all cores).
     pub threads: usize,
+    /// Bases per piece of parallel work on a contig (`--chunk-size`; 0 =
+    /// whole contigs).
+    pub chunk_size: u64,
 }
 
 impl ProfileConfig {
@@ -559,6 +569,7 @@ impl ProfileConfig {
             provenance: None,
             track_line: a.track_line,
             threads: a.threads,
+            chunk_size: a.chunk_size,
         };
         if !a.no_header {
             cfg.provenance = Some(cfg.describe());
@@ -730,6 +741,7 @@ fn pipeline_options(
     an: &AnnotationOpts,
     formula: ObsExpFormula,
     has_detector: bool,
+    chunk_size: u64,
 ) -> Result<PipelineOptions, UsageError> {
     if an.shores && an.shore_width == 0 {
         return Err(UsageError::invalid(
@@ -768,6 +780,7 @@ fn pipeline_options(
             gap,
             min_members: an.cluster_min_members,
         }),
+        chunk_size,
     })
 }
 

@@ -25,12 +25,12 @@ use cpgisle_core::detect::{Detector, RawIsland};
 use cpgisle_core::pipeline::{
     ContigResult, PipelineOptions, Target, annotate_contig, process_contig,
 };
-use cpgisle_core::profile::{ContigProfile, profile};
+use cpgisle_core::profile::profile_chunked;
 use cpgisle_core::region::{FeatureKind, IdAssigner};
-use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
+use cpgisle_core::seq::{ContigView, NormalizeReport};
 use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
 use cpgisle_io::input::bed::{IslandBed, read_chrom_sizes, read_islands};
-use cpgisle_io::output::profile::{BedGraphWriter, ProfileTsvWriter, ProfileWriter};
+use cpgisle_io::output::profile::{BedGraph, ProfileFormat, ProfileTsv};
 use cpgisle_io::output::stats::StatsWriter;
 use cpgisle_io::output::{
     BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
@@ -58,6 +58,7 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         paths: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
+        chunk_size: cfg.pipeline.chunk_size,
     };
     if detector.needs_genome_stats() {
         let stats = genome_stats(&src, &selection, &pool)?;
@@ -119,6 +120,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
                 paths: &paths,
                 format: *format,
                 mask: *mask,
+                chunk_size: cfg.pipeline.chunk_size,
             };
             let job = Job {
                 src: &src,
@@ -217,7 +219,7 @@ fn annotate_sizes(
             warn!("requested contigs not found: {}", absent.join(", "));
         }
     }
-    let mut writer = open_writer(&cfg.output)?;
+    let mut writer = open_writer(&cfg.output, 1)?;
     writer.begin().context("writing output")?;
     let mut ids = IdAssigner::new();
     let mut sum = Summary::default();
@@ -248,12 +250,12 @@ fn annotate_sizes(
 }
 
 /// Open the feature writer(s): one stream, or one file per kind.
-fn open_writer(o: &OutputConfig) -> anyhow::Result<Box<dyn FeatureWriter>> {
+fn open_writer(o: &OutputConfig, threads: usize) -> anyhow::Result<Box<dyn FeatureWriter>> {
     Ok(match &o.target {
         OutputTarget::Single(path) => new_writer(
             o.format,
             o.writer_options(None),
-            open_output(path.as_ref())?,
+            open_output(path.as_ref(), threads)?,
         ),
         OutputTarget::Prefix(prefix) => {
             let mut parts = Vec::with_capacity(o.kinds.len());
@@ -263,7 +265,7 @@ fn open_writer(o: &OutputConfig) -> anyhow::Result<Box<dyn FeatureWriter>> {
                     kind_file_part(kind),
                     o.format.extension()
                 ));
-                let out = open_output(Some(&path))?;
+                let out = open_output(Some(&path), threads)?;
                 parts.push((
                     kind,
                     new_writer(o.format, o.writer_options(Some(kind)), out),
@@ -287,7 +289,7 @@ struct Job<'a> {
 /// Read, process and write every selected contig with the threaded
 /// pipeline (module docs).
 fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
-    let mut writer = open_writer(job.output)?;
+    let mut writer = open_writer(job.output, pool.current_num_threads())?;
     writer.begin().context("writing output")?;
     let bar = job.progress.then(progress::start);
 
@@ -296,7 +298,6 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
     let worker = Worker {
         source: job.source,
         opts: job.opts,
-        mask: job.src.mask,
     };
     let required = match job.source {
         IslandSource::Given { contigs, .. } => contigs,
@@ -338,6 +339,7 @@ pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
         paths: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
+        chunk_size: cfg.chunk_size,
     };
     let stats = genome_stats(&src, &selection, &pool)?;
     if let Some((names, _)) = &selection.names {
@@ -351,7 +353,10 @@ pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
             warn!("requested contigs not found: {}", missing.join(", "));
         }
     }
-    let mut w = StatsWriter::new(open_output(cfg.output.as_ref())?);
+    let mut w = StatsWriter::new(open_output(
+        cfg.output.as_ref(),
+        pool.current_num_threads(),
+    )?);
     let write = |w: &mut StatsWriter<_>| -> io::Result<()> {
         w.begin(cfg.provenance.as_deref())?;
         for c in &stats.per_contig {
@@ -388,51 +393,74 @@ pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
         paths: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
+        chunk_size: cfg.chunk_size,
     };
-    let bedgraph = |out, m| -> Box<dyn ProfileWriter> {
-        Box::new(BedGraphWriter::new(
-            out,
+    // One renderer per output file; workers render every contig for each.
+    let threads = pool.current_num_threads();
+    let bedgraph = |m| -> Box<dyn ProfileFormat> {
+        Box::new(BedGraph::new(
             m,
             cfg.formula,
             cfg.track_line.then(|| cfg.track_line(m)),
         ))
     };
-    let mut writers: Vec<Box<dyn ProfileWriter>> = match &cfg.output {
-        ProfileOutput::Tsv(path) => vec![Box::new(ProfileTsvWriter::new(
-            open_output(path.as_ref())?,
-            cfg.metrics.clone(),
-            cfg.formula,
-            cfg.provenance.clone(),
-        ))],
+    let outputs: Vec<(Box<dyn ProfileFormat>, Box<dyn Write>)> = match &cfg.output {
+        ProfileOutput::Tsv(path) => vec![(
+            Box::new(ProfileTsv::new(
+                cfg.metrics.clone(),
+                cfg.formula,
+                cfg.provenance.clone(),
+            )),
+            open_output(path.as_ref(), threads)?,
+        )],
         ProfileOutput::BedGraph(path) => {
-            vec![bedgraph(open_output(path.as_ref())?, cfg.metrics[0])]
+            vec![(
+                bedgraph(cfg.metrics[0]),
+                open_output(path.as_ref(), threads)?,
+            )]
         }
         ProfileOutput::BedGraphPrefix(prefix) => {
             let mut v = Vec::new();
             for &m in &cfg.metrics {
                 let path = PathBuf::from(format!("{prefix}.{}.bedgraph", m.cli_name()));
-                v.push(bedgraph(open_output(Some(&path))?, m));
+                v.push((bedgraph(m), open_output(Some(&path), threads)?));
             }
             v
         }
     };
-    for w in &mut writers {
-        w.begin().context("writing output")?;
+    let (formats, mut sinks): (Vec<_>, Vec<_>) = outputs.into_iter().unzip();
+    let mut buf = Vec::new();
+    for (format, out) in formats.iter().zip(&mut sinks) {
+        buf.clear();
+        format.header(&mut buf);
+        out.write_all(&buf).context("writing output")?;
     }
 
-    let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<(String, ContigProfile)>)>();
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<RenderedProfile>)>();
     let cancel = AtomicBool::new(false);
-    let (mask, params) = (cfg.mask, cfg.params);
+    let (params, chunk_size) = (cfg.params, cfg.chunk_size);
     let process = |work: Work| {
-        let contig = work.raw.normalize(mask);
-        let p = profile(&contig.seq, params);
-        Ok((contig.name, p))
+        let contig = work.contig();
+        let p = profile_chunked(&contig.seq, params, chunk_size);
+        let text = formats
+            .iter()
+            .map(|f| {
+                let mut out = Vec::new();
+                f.contig(&contig.name, &p, &mut out);
+                out
+            })
+            .collect();
+        Ok(RenderedProfile {
+            name: contig.name,
+            windows: p.windows.len(),
+            text,
+        })
     };
     let result = std::thread::scope(|s| {
         let cancel = &cancel;
         let (src, selection, pool) = (&src, &selection, &pool);
         s.spawn(move || produce(src, selection, &[], pool, &tx, cancel, &process));
-        let r = collect_profiles(&rx, &mut writers, params.window);
+        let r = collect_profiles(&rx, &mut sinks, params.window);
         if r.is_err() {
             cancel.store(true, Ordering::Relaxed);
         }
@@ -440,16 +468,23 @@ pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
         r
     });
     result?;
-    for w in &mut writers {
-        w.finish().context("writing output")?;
+    for out in &mut sinks {
+        out.flush().context("writing output")?;
     }
     Ok(())
 }
 
-/// Collector of `profile`: write contigs in input order.
+/// One contig's profile, rendered by a worker: one text per output file.
+struct RenderedProfile {
+    name: String,
+    windows: usize,
+    text: Vec<Vec<u8>>,
+}
+
+/// Collector of `profile`: write the rendered contigs in input order.
 fn collect_profiles(
-    events: &Receiver<(u64, Event<(String, ContigProfile)>)>,
-    writers: &mut [Box<dyn ProfileWriter>],
+    events: &Receiver<(u64, Event<RenderedProfile>)>,
+    sinks: &mut [Box<dyn Write>],
     window: u64,
 ) -> anyhow::Result<()> {
     let mut pending = BTreeMap::new();
@@ -460,15 +495,15 @@ fn collect_profiles(
         while let Some(event) = pending.remove(&next) {
             next += 1;
             match event {
-                Event::Contig((name, p)) => {
+                Event::Contig(p) => {
                     contigs += 1;
-                    windows += p.windows.len() as u64;
-                    if p.windows.is_empty() {
-                        debug!("contig {name} is shorter than the window ({window} bp)");
+                    windows += p.windows as u64;
+                    if p.windows == 0 {
+                        debug!("contig {} is shorter than the window ({window} bp)", p.name);
                         short += 1;
                     }
-                    for w in writers.iter_mut() {
-                        w.write_contig(&name, &p).context("writing output")?;
+                    for (sink, text) in sinks.iter_mut().zip(&p.text) {
+                        sink.write_all(text).context("writing output")?;
                     }
                 }
                 Event::EmptyInput(input) => warn!("{input}: no sequences found"),
@@ -505,14 +540,14 @@ fn worker_pool(threads: usize) -> anyhow::Result<rayon::ThreadPool> {
 
 /// Standard output, or a file; bgzip-compressed if the name ends in `.gz`
 /// or `.bgz`.
-fn open_output(path: Option<&PathBuf>) -> anyhow::Result<Box<dyn Write>> {
+fn open_output(path: Option<&PathBuf>, threads: usize) -> anyhow::Result<Box<dyn Write>> {
     Ok(match path {
         None => Box::new(io::stdout().lock()),
         Some(path) => {
             let file =
                 File::create(path).with_context(|| format!("creating {}", path.display()))?;
             if is_bgzip_path(path) {
-                Box::new(BgzfOutput::new(file))
+                Box::new(BgzfOutput::new(file, threads))
             } else {
                 Box::new(file)
             }
@@ -529,11 +564,15 @@ fn genome_stats(
     pool: &rayon::ThreadPool,
 ) -> anyhow::Result<GenomeStats> {
     let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<ContigStats>)>();
-    let mask = src.mask;
+    let chunk_size = src.chunk_size;
     let cancel = AtomicBool::new(false);
     let process = |work: Work| {
-        let contig = work.raw.normalize(mask);
-        Ok(ContigStats::compute(&contig.name, &contig.seq))
+        let contig = work.contig();
+        Ok(ContigStats::compute_chunked(
+            &contig.name,
+            &contig.seq,
+            chunk_size,
+        ))
     };
     let mut events: Vec<(u64, Event<ContigStats>)> = std::thread::scope(|s| {
         let cancel = &cancel;
@@ -581,23 +620,23 @@ enum IslandSource<'a> {
 struct Worker<'a> {
     source: IslandSource<'a>,
     opts: PipelineOptions,
-    mask: MaskPolicy,
 }
 
 impl Worker<'_> {
     fn process(self, work: Work) -> anyhow::Result<ContigDone> {
-        let contig = work.raw.normalize(self.mask);
+        let contig_idx = work.contig_idx;
+        let contig = work.contig();
         let view = ContigView::whole(&contig.name, &contig.seq);
         let result = match self.source {
             IslandSource::Detect(detector) => {
-                process_contig(&view, work.contig_idx, detector, &self.opts).map_err(|e| anyhow!(e))
+                process_contig(&view, contig_idx, detector, &self.opts).map_err(|e| anyhow!(e))
             }
             IslandSource::Given { islands, .. } => {
                 let isl = islands.get(&contig.name).map_or(&[][..], Vec::as_slice);
                 let len = contig.seq.len() as u64;
                 check_bounds(&contig.name, isl, len).map(|()| {
                     let target = Target {
-                        contig_idx: work.contig_idx,
+                        contig_idx,
                         len,
                         seq: Some(&contig.seq),
                         algorithm: EXTERNAL,

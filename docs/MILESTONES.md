@@ -32,7 +32,7 @@ Goal: a usable, single-threaded tool with one validated algorithm.
 - [x] `core::seq`: normalization + `MaskPolicy` (`none`, `soft`)
 - [x] `core::stats`: `IslandStats::compute`, both obs/exp formulas
 - [x] `core::region`: `Feature`, `FeatureKind`, sorting, deterministic IDs (`IdAssigner`)
-- [x] `Detector` trait + `DetectOutput` exactly as in DESIGN §6 (including `track`, `needs_genome_stats`, `chunk_overlap` — future-proofing for HMM/M6)
+- [x] `Detector` trait + `DetectOutput` exactly as in DESIGN §6 (including `track`, `needs_genome_stats`, `chunk_overlap` — future-proofing for HMM/M6; replaced by `detect_chunked` in M6)
 - [x] `ucsc` detector: scoring, Ruzzo–Tompa maximal segments (linear, bounded memory), filters
 - [x] (opt) `reset` segment variant for comparison (`--segment-mode reset`)
 - [x] `io::input`: FASTA plain + gzip/bgzip + stdin via sniffing (2bit/bz2/xz/zstd/FASTQ recognised and rejected with a clear message)
@@ -130,14 +130,18 @@ independent Python computation; LPT reaches 7.5× at 8 threads.
 ---
 
 ## M6 — Intra-contig chunking
-- [ ] Design note for chunk ownership and edge reconciliation (append to DESIGN §8.4)
-- [ ] `chunk_overlap()` implementations for `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (genome scope)
-- [ ] `--chunk-size`
-- [ ] Equality tests: chunked vs unchunked, byte-identical, on hg38 and adversarial synthetic sequences (islands straddling every chunk boundary, very long islands > chunk size)
-- [ ] Benchmark update
+- [x] Design note for chunk ownership and edge reconciliation (append to DESIGN §8.4) — exact per-detector reconciliation on the resident contig; `detect_chunked` replaces `chunk_overlap` (decision 2026-12-08)
+- [x] Chunked detection for `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (contig and genome scope)
+- [x] `--chunk-size` (also on `profile`); parallel loading of indexed FASTA, bgzip and 2bit contigs
+- [x] Equality tests: chunked vs unchunked, byte-identical, on hg38 and adversarial synthetic sequences (islands straddling every chunk boundary, very long islands > chunk size)
+- [x] Benchmark update
+- [x] (added) `profile` output: text rendered on the workers, parallel bgzip compression
 
 **Acceptance:** byte-identical output for all chunk sizes tested; measurable
 wall-time improvement on hg38 at ≥ 8 threads.
+**Met 2026-12-08:** identical at every chunk size for every detector,
+`profile` and `stats` (`docs/validation/chunking_m6.md`); hg38 `ucsc` 2.38 →
+2.07 s at 8 threads, 1.77 → 1.45 s at 16 (`docs/BENCHMARKS.md`).
 
 ---
 

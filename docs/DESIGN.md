@@ -52,7 +52,7 @@ cpgisle/
 │   │       │   └── hmm.rs     # M7
 │   │       ├── annotate/      # flanks (shores/shelves/open sea), merge, cluster
 │   │       ├── pipeline.rs    # per-contig processing: detect → postprocess → features
-│   │       └── chunk.rs       # M6 intra-contig chunking + reconciliation
+│   │       └── chunk.rs       # M6 piece splitting (exact reconciliation in each detector, §8.4)
 │   ├── cpgisle-io/            # readers & writers, format sniffing, compression
 │   │   └── src/
 │   │       ├── input/         # fasta.rs, indexed.rs, twobit.rs, sniff.rs
@@ -90,11 +90,11 @@ depend on `io`. This keeps algorithms unit-testable on `&[u8]` slices.
 ## 4. Sequence model
 
 ```rust
-/// Normalized, read-only view of one contig (or chunk of one).
+/// Normalized, read-only view of one contig.
 pub struct ContigView<'a> {
     pub name: &'a str,
     pub seq: &'a [u8],     // normalized bytes: A C G T N only (uppercase)
-    pub offset: u64,       // 0 for whole contigs; chunk start for chunks (M6)
+    pub offset: u64,       // position of seq[0] in the contig (0: chunks are not views, §8.4)
     pub contig_len: u64,   // full contig length (for clipping flanks)
 }
 ```
@@ -172,13 +172,19 @@ pub trait Detector: Send + Sync {
     fn needs_genome_stats(&self) -> bool { false }
     fn prepare(&mut self, _stats: &GenomeStats) -> Result<(), CoreError> { Ok(()) }
 
-    /// Detect islands in one contig (or chunk). Coordinates in the output are
+    /// Detect islands in one contig. Coordinates in the output are
     /// relative to `view.seq` (the pipeline adds `view.offset`).
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError>;
 
-    /// Context (bp) a chunk needs on each side for correct results (M6).
-    /// `None` = detector cannot be chunked safely; run whole contigs.
-    fn chunk_overlap(&self) -> Option<u64> { None }
+    /// Exactly what `detect` returns, with the work split into pieces of
+    /// `chunk_size` positions run in parallel on the current rayon pool and
+    /// reconciled exactly (§8.4; decision 2026-12-08, replacing
+    /// `chunk_overlap()`). Default: no split.
+    fn detect_chunked(&self, view: &ContigView, chunk_size: u64)
+        -> Result<DetectOutput, CoreError> { self.detect(view) }
+
+    /// Judge arbitrary regions (merge rescoring, `--merge-refilter`, §7.2).
+    fn evaluator<'a>(&'a self, seq: &'a [u8]) -> Evaluator<'a>;
 }
 
 pub struct DetectOutput {
@@ -317,14 +323,57 @@ Only when `detector.needs_genome_stats()`, i.e. `cpgcluster --stats-scope genome
 read the file twice (gz re-decompression cost is acceptable); for stdin, error out
 with a hint to use `--stats-scope contig`.
 
-### 8.4 Intra-contig chunking (M6)
-Contigs longer than `--chunk-size` (default 10 Mb, `0` = off) are split into
-chunks with `detector.chunk_overlap()` context on each side. Each chunk *owns*
-islands whose start lies in its core region; islands touching the extended edge
-are re-detected over the union of the two neighbouring chunks (or the chunk is
-grown and retried). Exact strategy is designed in M6; the **acceptance test is
-byte-identical output vs `--chunk-size 0`** on hg38 and on adversarial synthetic
-sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
+### 8.4 Intra-contig chunking (M6; decisions 2026-12-08)
+A contig stays **whole in memory** (one resident sequence per worker, as in
+§8.1/§8.2); only the *work* on it is split into pieces of `--chunk-size`
+positions (default 10 Mb, `0` = off) that run in parallel on the same rayon
+pool (nested inside the contig job, so idle workers steal pieces of the big
+contigs). Pieces are reconciled **exactly** — no overlap context, no
+heuristics — so output is byte-identical for every chunk size (invariant 6).
+`rayon` is a dependency of `cpgisle-core` and `cpgisle-io` for this (it does
+no I/O). The earlier plan (`chunk_overlap()` context per chunk, re-detect at
+edges) was dropped: a maximal segment's existence can depend on sequence
+arbitrarily far away, and the Takai–Jones scan resumes where the previous
+island ended, so fixed context cannot be exact.
+
+What runs in pieces:
+- **Loading and normalization.** Random-access readers fill disjoint slices
+  of one buffer (`RandomAccess::read_normalized`): `.fai` FASTA and bgzip
+  (`.gzi`) compute each piece's byte range from the index and check its line
+  layout; 2bit decodes pieces after one header read. Each block is
+  normalized right after it is read. Sequentially read contigs are
+  normalized in pieces on the worker.
+- **Detection** (`Detector::detect_chunked`):
+  - `ucsc`: with prefix sums `P`, no maximal segment crosses a point `j`
+    where `P(j)` is a new running minimum (ALGORITHMS §1), and the reset
+    procedure resets there. Each piece is solved on its own while its sum and
+    minimum are gathered in the same pass; a sequential step over the piece
+    summaries finds which pieces contain new minima and their last one; the
+    piece's islands between its first and last new minimum are final, and
+    only the stretches between one piece's last and the next piece's first
+    new minimum are solved again.
+  - `ggf`: a window passes on its own bases; pieces unite their passing
+    windows, regions are united across piece boundaries, then filtered or
+    re-evaluated per region.
+  - `takai-jones`: each piece scans speculatively from its start, taking
+    islands whose first window starts in the piece. A step is determined by
+    its start, the first passing window at or after the scan position, so
+    the true scan adopts a piece's steps from the first one whose search
+    range contains the true position; only where the true position falls
+    inside a speculative island is the scan redone, until it meets a search
+    range. Joining (step 6) then runs over all islands.
+  - `cpgcluster`: the contig background (counts, distance histogram) is
+    counted in pieces and merged, adding the distance across each boundary;
+    clusters are grouped per piece (keeping each piece's first and last run)
+    and joined across boundaries.
+- **Feature statistics, `stats`, `profile`.** Counts merge exactly
+  (`Composition::count_chunked` adds CpGs spanning boundaries); profile
+  windows are independent.
+
+Every split is property-tested against the unsplit computation at chunk
+sizes of 1–64 on random mosaics of CpG-rich, CpG-poor and N blocks, and
+end-to-end at chunk sizes 0/1/7/100/4096. `stats` and `annotate` use the
+default chunk size and have no option (performance only).
 
 ### 8.5 Determinism rules
 - No floating-point reduction whose order depends on scheduling (fold per contig,
@@ -525,7 +574,8 @@ cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → TSV/bedGra
                  --window <BP> [200] --step <BP> [= window]
                  --metric <gc,obs-exp,cpg-density,cpg-count> [all]
                  -f <tsv|bedgraph> [tsv]  -o <PATH|->  --prefix <P> (bedGraph)
-                 --no-header  --track-line (bedGraph); Statistics/Sequence options; -t <N>
+                 --no-header  --track-line (bedGraph); Statistics/Sequence options;
+                 -t <N>  --chunk-size <BP> [10000000; 0 = off]
 cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
 ```
 
@@ -578,7 +628,7 @@ Output
   -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
   -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line
 Performance
-  -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off] (M6)
+  -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off]
 General
   -v/--verbose (repeatable)  -q/--quiet  --progress
 ```
@@ -644,7 +694,7 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 - Sequential input (plain/gzip FASTA, stdin): wall time within 15% of
   reader-only time at ≥ 4 threads — the single reader is the limit (M2: met).
 - Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling
-  (bounded by chr1 until M6) — checked in M5.
+  — M5: 7.5×; M6 (chunking, chr1 floor gone): 8.7× at 8, 12.4× at 16 threads.
 
 ---
 
@@ -653,7 +703,7 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | Purpose | Crate |
 |---|---|
 | CLI | `clap` (derive) |
-| Parallelism | `rayon`, `crossbeam-channel` |
+| Parallelism | `rayon` (binary, and core/io for chunking, §8.4), `crossbeam-channel` |
 | FASTA parsing | `needletail` |
 | BGZF (bgzip input with `.gzi`, bgzip output) | `noodles-bgzf` (pinned for MSRV 1.85, §9) |
 | Indexed FASTA (`.fai`), 2bit | own readers (§9) |

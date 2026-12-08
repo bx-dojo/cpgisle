@@ -7,62 +7,54 @@
 //!   consecutive tiles with the same printed value merged, undefined windows
 //!   left out; optional `track type=bedGraph` line.
 //!
-//! Floats have 4 decimals, counts none.
+//! Floats have 4 decimals, counts none. Contigs are rendered on the workers
+//! ([`ProfileFormat`]); the collector only writes the bytes.
 
-use std::io::{self, BufWriter, Write};
+use std::fmt::Arguments;
+use std::io::Write;
 
 use cpgisle_core::profile::{ContigProfile, Metric};
 use cpgisle_core::stats::ObsExpFormula;
 
 use super::fmt::EMPTY;
 
-/// Streaming writer of contig profiles.
-pub trait ProfileWriter {
-    /// Write any header. Called once, before the first contig.
-    ///
-    /// # Errors
-    /// On write failure.
-    fn begin(&mut self) -> io::Result<()>;
+/// Renders profile output. A contig's text depends on that contig alone, so
+/// workers render contigs in parallel and the collector writes the bytes in
+/// input order (no formatting on the collector thread).
+pub trait ProfileFormat: Send + Sync {
+    /// Header lines, written once before the first contig.
+    fn header(&self, out: &mut Vec<u8>);
 
-    /// Write the windows of one contig.
-    ///
-    /// # Errors
-    /// On write failure.
-    fn write_contig(&mut self, chrom: &str, profile: &ContigProfile) -> io::Result<()>;
-
-    /// Flush. Called once, after the last contig.
-    ///
-    /// # Errors
-    /// On write failure.
-    fn finish(&mut self) -> io::Result<()>;
+    /// Append the lines of one contig to `out`.
+    fn contig(&self, chrom: &str, profile: &ContigProfile, out: &mut Vec<u8>);
 }
 
-fn format_value(metric: Metric, v: Option<f64>) -> String {
+/// Append formatted text (writing into memory cannot fail).
+fn put(out: &mut Vec<u8>, args: Arguments) {
+    let _ = out.write_fmt(args);
+}
+
+/// Append a value as printed in profiles: 4 decimals, counts without,
+/// `.` if undefined. Formats straight into `out` (no `String` per value).
+fn put_value(out: &mut Vec<u8>, metric: Metric, v: Option<f64>) {
     match v {
-        None => EMPTY.to_owned(),
-        Some(x) if metric.is_count() => format!("{x:.0}"),
-        Some(x) => format!("{x:.4}"),
+        None => out.extend_from_slice(EMPTY.as_bytes()),
+        Some(x) if metric.is_count() => put(out, format_args!("{x:.0}")),
+        Some(x) => put(out, format_args!("{x:.4}")),
     }
 }
 
-/// TSV profile writer (all requested metrics as columns).
-pub struct ProfileTsvWriter<W: Write> {
-    out: BufWriter<W>,
+/// TSV profile (all requested metrics as columns).
+pub struct ProfileTsv {
     metrics: Vec<Metric>,
     formula: ObsExpFormula,
     provenance: Option<String>,
 }
 
-impl<W: Write> ProfileTsvWriter<W> {
-    /// Create a writer.
-    pub fn new(
-        out: W,
-        metrics: Vec<Metric>,
-        formula: ObsExpFormula,
-        provenance: Option<String>,
-    ) -> Self {
+impl ProfileTsv {
+    /// A TSV renderer.
+    pub fn new(metrics: Vec<Metric>, formula: ObsExpFormula, provenance: Option<String>) -> Self {
         Self {
-            out: BufWriter::new(out),
             metrics,
             formula,
             provenance,
@@ -70,49 +62,42 @@ impl<W: Write> ProfileTsvWriter<W> {
     }
 }
 
-impl<W: Write> ProfileWriter for ProfileTsvWriter<W> {
-    fn begin(&mut self) -> io::Result<()> {
+impl ProfileFormat for ProfileTsv {
+    fn header(&self, out: &mut Vec<u8>) {
         if let Some(p) = &self.provenance {
-            writeln!(self.out, "## {p}")?;
+            put(out, format_args!("## {p}\n"));
         }
-        write!(self.out, "#chrom\tstart\tend")?;
+        out.extend_from_slice(b"#chrom\tstart\tend");
         for m in &self.metrics {
-            write!(self.out, "\t{}", m.column())?;
+            put(out, format_args!("\t{}", m.column()));
         }
-        writeln!(self.out)
+        out.push(b'\n');
     }
 
-    fn write_contig(&mut self, chrom: &str, profile: &ContigProfile) -> io::Result<()> {
+    fn contig(&self, chrom: &str, profile: &ContigProfile, out: &mut Vec<u8>) {
         for i in 0..profile.windows.len() {
             let (s, e) = profile.window(i);
-            write!(self.out, "{chrom}\t{s}\t{e}")?;
+            put(out, format_args!("{chrom}\t{s}\t{e}"));
             for &m in &self.metrics {
-                let v = profile.value(i, m, self.formula);
-                write!(self.out, "\t{}", format_value(m, v))?;
+                out.push(b'\t');
+                put_value(out, m, profile.value(i, m, self.formula));
             }
-            writeln!(self.out)?;
+            out.push(b'\n');
         }
-        Ok(())
-    }
-
-    fn finish(&mut self) -> io::Result<()> {
-        self.out.flush()
     }
 }
 
-/// bedGraph writer of one metric.
-pub struct BedGraphWriter<W: Write> {
-    out: BufWriter<W>,
+/// bedGraph of one metric.
+pub struct BedGraph {
     metric: Metric,
     formula: ObsExpFormula,
     track_line: Option<String>,
 }
 
-impl<W: Write> BedGraphWriter<W> {
-    /// Create a writer.
-    pub fn new(out: W, metric: Metric, formula: ObsExpFormula, track_line: Option<String>) -> Self {
+impl BedGraph {
+    /// A bedGraph renderer.
+    pub fn new(metric: Metric, formula: ObsExpFormula, track_line: Option<String>) -> Self {
         Self {
-            out: BufWriter::new(out),
             metric,
             formula,
             track_line,
@@ -120,43 +105,46 @@ impl<W: Write> BedGraphWriter<W> {
     }
 }
 
-impl<W: Write> ProfileWriter for BedGraphWriter<W> {
-    fn begin(&mut self) -> io::Result<()> {
+impl ProfileFormat for BedGraph {
+    fn header(&self, out: &mut Vec<u8>) {
         if let Some(t) = &self.track_line {
-            writeln!(self.out, "{t}")?;
+            put(out, format_args!("{t}\n"));
         }
-        Ok(())
     }
 
-    fn write_contig(&mut self, chrom: &str, profile: &ContigProfile) -> io::Result<()> {
+    fn contig(&self, chrom: &str, profile: &ContigProfile, out: &mut Vec<u8>) {
         // The run being extended: start, end, printed value.
-        let mut run: Option<(u64, u64, String)> = None;
+        let mut run: Option<(u64, u64)> = None;
+        let mut run_text: Vec<u8> = Vec::new();
+        let mut text: Vec<u8> = Vec::new();
+        let emit = |out: &mut Vec<u8>, (s, e): (u64, u64), t: &[u8]| {
+            put(out, format_args!("{chrom}\t{s}\t{e}\t"));
+            out.extend_from_slice(t);
+            out.push(b'\n');
+        };
         for i in 0..profile.windows.len() {
             let Some(v) = profile.value(i, self.metric, self.formula) else {
-                if let Some((s, e, text)) = run.take() {
-                    writeln!(self.out, "{chrom}\t{s}\t{e}\t{text}")?;
+                if let Some(r) = run.take() {
+                    emit(out, r, &run_text);
                 }
                 continue;
             };
             let (s, e) = profile.tile(i);
-            let text = format_value(self.metric, Some(v));
+            text.clear();
+            put_value(&mut text, self.metric, Some(v));
             match &mut run {
-                Some((_, end, t)) if *end == s && *t == text => *end = e,
+                Some((_, end)) if *end == s && text == run_text => *end = e,
                 _ => {
-                    if let Some((rs, re, rt)) = run.replace((s, e, text)) {
-                        writeln!(self.out, "{chrom}\t{rs}\t{re}\t{rt}")?;
+                    if let Some(r) = run.replace((s, e)) {
+                        emit(out, r, &run_text);
                     }
+                    std::mem::swap(&mut run_text, &mut text);
                 }
             }
         }
-        if let Some((s, e, text)) = run {
-            writeln!(self.out, "{chrom}\t{s}\t{e}\t{text}")?;
+        if let Some(r) = run {
+            emit(out, r, &run_text);
         }
-        Ok(())
-    }
-
-    fn finish(&mut self) -> io::Result<()> {
-        self.out.flush()
     }
 }
 
@@ -165,21 +153,18 @@ mod tests {
     use super::*;
     use cpgisle_core::profile::{ProfileParams, profile};
 
-    fn render(w: &mut dyn ProfileWriter) {
-        w.begin().unwrap();
+    fn render(f: &dyn ProfileFormat) -> String {
+        let mut buf = Vec::new();
+        f.header(&mut buf);
         let p = ProfileParams { window: 4, step: 2 };
-        w.write_contig("chr1", &profile(b"CGNNACGTCGCGCGCG", p))
-            .unwrap();
-        w.write_contig("chr2", &profile(b"NNNNNNAAAATTTT", p))
-            .unwrap();
-        w.finish().unwrap();
+        f.contig("chr1", &profile(b"CGNNACGTCGCGCGCG", p), &mut buf);
+        f.contig("chr2", &profile(b"NNNNNNAAAATTTT", p), &mut buf);
+        String::from_utf8(buf).unwrap()
     }
 
     #[test]
     fn tsv_snapshot() {
-        let mut buf = Vec::new();
-        render(&mut ProfileTsvWriter::new(
-            &mut buf,
+        insta::assert_snapshot!(render(&ProfileTsv::new(
             vec![
                 Metric::Gc,
                 Metric::ObsExp,
@@ -188,19 +173,15 @@ mod tests {
             ],
             ObsExpFormula::Ggf,
             Some("cpgisle TEST profile".into()),
-        ));
-        insta::assert_snapshot!(String::from_utf8(buf).unwrap());
+        )));
     }
 
     #[test]
     fn bedgraph_tiles_merge_equal_values_and_skip_gaps() {
-        let mut buf = Vec::new();
-        render(&mut BedGraphWriter::new(
-            &mut buf,
+        insta::assert_snapshot!(render(&BedGraph::new(
             Metric::Gc,
             ObsExpFormula::Ggf,
             Some("track type=bedGraph name=\"gc\"".into()),
-        ));
-        insta::assert_snapshot!(String::from_utf8(buf).unwrap());
+        )));
     }
 }

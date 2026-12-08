@@ -12,6 +12,7 @@
 //! `[s + (window − step) / 2, + step)`; consecutive tiles neither overlap nor
 //! leave gaps (a centred rolling value).
 
+use crate::chunk::{map_pieces, pieces};
 use crate::region::to_usize;
 use crate::stats::ObsExpFormula;
 
@@ -197,6 +198,37 @@ pub fn profile(seq: &[u8], params: ProfileParams) -> ContigProfile {
     ContigProfile { params, windows }
 }
 
+/// [`profile`] with the windows split into pieces of about `chunk_size`
+/// positions computed in parallel on the current `rayon` pool (`0` = one
+/// piece). Windows depend on their own bases only, so each piece profiles
+/// the bases its windows cover; the result is identical.
+///
+/// # Panics
+/// As [`profile`].
+pub fn profile_chunked(seq: &[u8], params: ProfileParams, chunk_size: u64) -> ContigProfile {
+    let (w, st) = (to_usize(params.window), to_usize(params.step));
+    let count = if seq.len() < w || st == 0 {
+        0
+    } else {
+        (seq.len() - w) / st + 1
+    };
+    let per_piece = if chunk_size == 0 {
+        0
+    } else {
+        (chunk_size / params.step).max(1)
+    };
+    let parts = pieces(count, per_piece);
+    if parts.len() <= 1 {
+        return profile(seq, params);
+    }
+    let windows = map_pieces(&parts, |r| {
+        let bases = &seq[r.start * st..(r.end - 1) * st + w];
+        profile(bases, params).windows
+    })
+    .concat();
+    ContigProfile { params, windows }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -246,6 +278,9 @@ mod tests {
                 (seq.len() as u64 - window) / step + 1
             };
             prop_assert_eq!(p.windows.len() as u64, expected);
+            for chunk in [1, step, 2 * step + 1, 97] {
+                prop_assert_eq!(&profile_chunked(&seq, ProfileParams { window, step }, chunk), &p);
+            }
             for (i, wc) in p.windows.iter().enumerate() {
                 let (s, e) = p.window(i);
                 let k = Composition::count(&seq[to_usize(s)..to_usize(e)]);

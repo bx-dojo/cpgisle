@@ -10,6 +10,7 @@ keywords.workspace = true
 categories = ["science"]
 
 [dependencies]
+rayon.workspace = true
 smallvec.workspace = true
 statrs.workspace = true
 thiserror.workspace = true
