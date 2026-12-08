@@ -55,13 +55,15 @@ scripts/validate_cpgcluster.sh [CHROM...]    # M3: cpgcluster vs CpGcluster.pl (
 EMBOSS_BIN=… scripts/validate_window.sh [CHROM]  # M3: ggf/takai-jones vs EMBOSS, marceelrf/cpg
 scripts/validate_flanks.sh                   # M4: annotate flanks vs the bedtools recipe (hg38)
 scripts/validate_formats.sh                  # M5: FASTA/bgzip/2bit identical, tabix, profile vs Python (hg38)
+scripts/validate_chunking.sh                 # M6: identical output for every --chunk-size, scaling (hg38)
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 ```
 
 ## Architecture (short)
 - `crates/cpgisle-core` — pure logic on `&[u8]`: sequence normalization, stats,
   `Detector` trait + algorithms (`ucsc`, `ggf`/`takai-jones` window, `cpgcluster`, `hmm`),
-  annotation (flanks, merge, cluster), per-contig pipeline, chunking.
+  annotation (flanks, merge, cluster), per-contig pipeline, chunking
+  (exact per-detector reconciliation, `rayon` on the caller's pool).
   **No file I/O, no clap.**
 - `crates/cpgisle-io` — format sniffing, readers (FASTA/gz/…, indexed FASTA,
   2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph).

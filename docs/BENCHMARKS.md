@@ -75,7 +75,7 @@ workers, sets the pace — workers are mostly idle, waiting for the next contig.
 |---|---|
 | UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s | **5.3 s** ✓ |
 | Peak RSS ≈ (threads + 2) × largest contig (≈ 3 GB at 8 threads) | **1.04 GB** ✓ |
-| ≥ 5× speed-up at 8 threads on random-access input (LPT) | **7.5×** (M5, see below) ✓; sequential input is reader-bound at 2.7× |
+| ≥ 5× speed-up at 8 threads on random-access input (LPT) | **7.5×** (M5), **8.7×** with chunking (M6, see below) ✓; sequential input is reader-bound at 2.7× |
 
 Revised targets (DESIGN §14): keep ≤ 60 s as the hard limit; add "sequential
 input: wall time within 15% of reader-only time at ≥ 4 threads" (met: 5.29 vs
@@ -106,3 +106,37 @@ under the (threads + 2) × largest-contig bound.
 Other inputs at 8 threads (with `--shores --shelves -f tsv`): bgzip + `.gzi`
 takes 3.96 s, 2bit 2.59 s, stdin 5.40 s, and plain gzip 13.19 s
 (`docs/validation/formats_m5.md`).
+
+## M6 — 2026-12-08: intra-contig chunking
+
+Same machine and command as M5, from `scripts/validate_chunking.sh` (single
+runs, `/usr/bin/time`; the desktop was in use, so expect ±5%). Outputs are
+byte-identical between the two columns and at every thread count.
+
+| threads | `--chunk-size 0` (s) | default 10 Mb (s) | speed-up vs M5 1 thread | peak RSS, default (MB) |
+|---:|---:|---:|---:|---:|
+| 1 | 18.85 | 14.78 | 1.2× | 243 |
+| 2 | 9.44 | 7.50 | 2.4× | 474 |
+| 4 | 4.77 | 3.79 | 4.7× | 847 |
+| 8 | 2.55 | 2.07 | 8.7× | 1488 |
+| 16 | 1.88 | 1.45 | 12.4× | 2224 |
+
+With chunking, the big contigs are split across idle workers (chr1 alone:
+0.19 s at 16 threads, vs 1.37 s single-threaded on M5), so the M5 chr1 floor
+is gone. Chunking also helps on one thread: each 10 Mb piece is read,
+normalized and scanned while it is in cache. With `--chunk-size 0` the code
+path is the whole-contig one; it is about 5% slower than M5 on one thread
+(18.85 vs 17.92 s), unexplained so far and not the default.
+
+Other detectors at 16 threads (`--chunk-size 0` / default): `ggf`
+3.10 / 3.12 s, `takai-jones` 2.71 / 2.17 s, `cpgcluster` 1.29 / 1.21 s.
+(M6 also fixed a missed inlining of the window scan; `ggf` was 3.8 s on M5.)
+
+`profile` on all of hg38 (15.5 M windows, 200/200, 8 threads), now that the
+workers render the text and bgzip blocks are compressed in parallel:
+
+| output | M5 | M6 |
+|---|---:|---:|
+| TSV, all four metrics (712 MB) | 23.7 s | 10.4 s |
+| TSV, all four metrics, `.gz` | 39.9 s | 13.7 s |
+| bedGraph, `gc` | 13.8 s | 8.8 s |
