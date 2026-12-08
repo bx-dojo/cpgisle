@@ -103,9 +103,9 @@ marceelrf `takai`) and explains each difference. Decisions 2026-12-01: CpGcluste
 - [x] `annotate` subcommand for external island BEDs (`--genome` or `--chrom-sizes`)
 - [x] `--prefix` split outputs
 - [x] Property tests: flanks ∩ islands = ∅; shores ∩ shelves = ∅; all within contig; merge idempotent; cluster spans cover members
-- [ ] Cross-check flanks against the bedtools recipe (`slop` → `merge` → `subtract`) on UCSC islands
-  (identical to an independent re-implementation of the recipe on all 30,477
-  hg38 islands; the bedtools run itself is pending, see `docs/validation/flanks_m4.md`)
+- [x] Cross-check flanks against the bedtools recipe (`slop` → `merge` → `subtract`) on UCSC islands
+  (identical to bedtools 2.31.0 and to an independent Python re-implementation
+  on all 30,477 hg38 islands, at 2000/2000 and 1000/3000 bp; see `docs/validation/flanks_m4.md`)
 
 **Acceptance:** cpgisle flanks for UCSC hg38 islands equal the bedtools recipe
 (as merged intervals).

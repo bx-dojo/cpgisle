@@ -8,7 +8,7 @@
 # compared as merged intervals (DESIGN §7.1).
 #
 # Prerequisites: scripts/fetch_validation_data.sh (hg38.fa, cpgIslandExt);
-# bedtools on PATH, or network for the static release binary on first run.
+# bedtools on PATH, or network for the 2.31.0 static release binary on first run.
 # Usage: [SHORE=2000 SHELF=2000] scripts/validate_flanks.sh
 set -euo pipefail
 
@@ -20,8 +20,10 @@ SHELF="${SHELF:-2000}"
 BT="$(command -v bedtools || echo "$ROOT/validation/tools/bedtools")"
 if [ ! -x "$BT" ]; then
     mkdir -p "$(dirname "$BT")"
-    curl -sSL -o "$BT" https://github.com/arq5x/bedtools2/releases/download/v2.31.1/bedtools.static
-    chmod +x "$BT"
+    # 2.31.1 ships no static binary; 2.31.0 is the latest release with one.
+    curl -fsSL -o "$BT.part" https://github.com/arq5x/bedtools2/releases/download/v2.31.0/bedtools.static
+    chmod +x "$BT.part"
+    mv "$BT.part" "$BT"
 fi
 cargo build --release --quiet --manifest-path "$ROOT/Cargo.toml"
 BIN="$ROOT/target/release/cpgisle"

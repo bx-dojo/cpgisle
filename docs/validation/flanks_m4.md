@@ -23,11 +23,13 @@ recipe, and with bedtools itself.
   hg38.sizes", as intended.)
 - Contig sizes: `cpgisle stats hg38.fa` (455 contigs).
 
-## Results (2026-12-02)
+## Results (2026-12-02; bedtools 2026-12-08)
 
-Python implementation of the recipe, default widths (shore 2000 bp, shelf 2000 bp):
+bedtools 2.31.0 (static release binary) and the Python implementation of the
+recipe give the same intervals; cpgisle matches both. Default widths (shore
+2000 bp, shelf 2000 bp):
 
-| kind | merged intervals (cpgisle = recipe) | bp (cpgisle = recipe) | identical |
+| kind | merged intervals (cpgisle = bedtools = Python) | bp (cpgisle = bedtools = Python) | identical |
 |---|---|---|---|
 | shores | 55,165 | 108,323,912 | yes |
 | shelves | 46,345 | 92,126,675 | yes |
@@ -35,14 +37,14 @@ Python implementation of the recipe, default widths (shore 2000 bp, shelf 2000 b
 
 With shore 1000 bp and shelf 3000 bp: shores 57,382 intervals / 56,957,565 bp,
 shelves 48,576 / 143,493,022 bp, open sea 22,076 / 2,985,225,119 bp; all
-identical.
+identical with bedtools and with the Python recipe.
 
 cpgisle's merged flanks coincide with its own features (no two features of a
 kind touch), so the feature counts equal the merged-interval counts above.
 
-**bedtools:** pending. Running the script downloads the bedtools 2.31.1
-static release binary when bedtools is not on `PATH`; that step needs the
-user's approval.
+bedtools comes from `PATH`, or the script downloads the 2.31.0 static
+release binary to `validation/tools/` (2.31.1 ships no static binary; the
+`slop`, `merge`, `subtract` and `complement` behaviour used here is the same).
 
 ## Performance (hg38, 16 logical cores)
 
