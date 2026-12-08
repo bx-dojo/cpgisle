@@ -9,7 +9,7 @@
 //! Clean-room implementation; no code from EMBOSS, the CpG Island Searcher or
 //! other tools was consulted.
 
-use crate::detect::{DetectOutput, Detector, RawIsland, islands_are_valid};
+use crate::detect::{DetectOutput, Detector, Evaluation, Evaluator, RawIsland, islands_are_valid};
 use crate::error::CoreError;
 use crate::seq::ContigView;
 use crate::stats::{Composition, ObsExpFormula};
@@ -286,6 +286,15 @@ impl Detector for GgfDetector {
         "ggf"
     }
 
+    /// No score; passes if the whole region meets the criteria and length.
+    fn evaluator<'a>(&'a self, _seq: &'a [u8]) -> Evaluator<'a> {
+        Box::new(move |k: &Composition| Evaluation {
+            score: None,
+            p_value: None,
+            passes: self.length_ok(k.length) && self.params.criteria.passes(k),
+        })
+    }
+
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError> {
         let seq = view.seq;
         let islands: Vec<RawIsland> = self
@@ -447,13 +456,7 @@ impl TakaiJonesDetector {
                 .last_mut()
                 .filter(|((_, last_end), _)| s - *last_end < self.params.join_gap);
             if let Some(((_, last_end), last)) = close {
-                let (a, b) = (to_usize(*last_end), to_usize(s));
-                let mut joined = *last;
-                joined.merge(&Composition::count(&seq[a..b]));
-                joined.merge(&own);
-                // CpGs spanning the two junctions.
-                joined.cpg += u64::from(a > 0 && seq[a - 1] == b'C' && seq[a] == b'G');
-                joined.cpg += u64::from(b > a && seq[b - 1] == b'C' && seq[b] == b'G');
+                let joined = Composition::join(last, &own, seq, to_usize(*last_end), to_usize(s));
                 if self.params.criteria.passes(&joined) {
                     *last_end = e;
                     *last = joined;
@@ -469,6 +472,17 @@ impl TakaiJonesDetector {
 impl Detector for TakaiJonesDetector {
     fn name(&self) -> &'static str {
         "takai-jones"
+    }
+
+    /// No score; passes if the whole region meets the GC / obs/exp criteria
+    /// and the length (the per-window CpG minimum applies to windows only).
+    fn evaluator<'a>(&'a self, _seq: &'a [u8]) -> Evaluator<'a> {
+        let p = &self.params;
+        Box::new(move |k: &Composition| Evaluation {
+            score: None,
+            p_value: None,
+            passes: p.length_cmp.holds(k.length, p.min_length) && p.criteria.passes(k),
+        })
     }
 
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError> {

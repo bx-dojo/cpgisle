@@ -13,11 +13,11 @@
 //! ISMB 1999. Spec: `docs/ALGORITHMS.md` §1. Clean-room implementation; no
 //! code from UCSC kent was consulted.
 
-use crate::detect::{DetectOutput, Detector, RawIsland, islands_are_valid};
+use crate::detect::{DetectOutput, Detector, Evaluation, Evaluator, RawIsland, islands_are_valid};
 use crate::error::CoreError;
 use crate::region::IslandStats;
 use crate::seq::ContigView;
-use crate::stats::ObsExpFormula;
+use crate::stats::{Composition, ObsExpFormula};
 
 /// How maximal scoring segments are found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -116,11 +116,35 @@ impl UcscDetector {
         let p = &self.params;
         stats.length > p.min_length && stats.gc_fraction > p.min_gc && stats.obs_exp > p.min_obs_exp
     }
+
+    /// Total dinucleotide score of a region: every dinucleotide inside it
+    /// scores `cg_score` if it is a CpG, else `non_cg_score`.
+    pub fn region_score(&self, k: &Composition) -> i64 {
+        let p = &self.params;
+        let pairs = i64::try_from(k.length.saturating_sub(1)).unwrap_or(i64::MAX);
+        let cpg = i64::try_from(k.cpg).unwrap_or(i64::MAX);
+        p.cg_score * cpg + p.non_cg_score * (pairs - cpg)
+    }
 }
 
 impl Detector for UcscDetector {
     fn name(&self) -> &'static str {
         "ucsc"
+    }
+
+    /// Score as in detection; passes the GC / obs/exp / length filters and
+    /// the minimum score.
+    #[allow(clippy::cast_precision_loss)] // scores are far below 2^52
+    fn evaluator<'a>(&'a self, _seq: &'a [u8]) -> Evaluator<'a> {
+        Box::new(move |k: &Composition| {
+            let score = self.region_score(k);
+            let stats = IslandStats::from_composition(k, self.params.formula);
+            Evaluation {
+                score: Some(score as f64),
+                p_value: None,
+                passes: score > self.params.min_score && self.passes(&stats),
+            }
+        })
     }
 
     #[allow(clippy::cast_precision_loss)] // segment scores are far below 2^52

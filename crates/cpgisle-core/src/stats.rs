@@ -80,6 +80,27 @@ impl Composition {
         self.n += other.n;
         self.cpg += other.cpg;
     }
+
+    /// Counts of `[left_start, right_end)` from the counts of
+    /// `left = [left_start, left_end)` and `right = [right_start, right_end)`
+    /// (`left_end ≤ right_start`): adds the gap between them and the CpGs
+    /// spanning either junction. Costs `O(right_start − left_end)`.
+    pub fn join(
+        left: &Self,
+        right: &Self,
+        seq: &[u8],
+        left_end: usize,
+        right_start: usize,
+    ) -> Self {
+        let (a, b) = (left_end, right_start);
+        debug_assert!(0 < a && a <= b && b < seq.len());
+        let mut k = *left;
+        k.merge(&Self::count(&seq[a..b]));
+        k.merge(right);
+        k.cpg += u64::from(seq[a - 1] == b'C' && seq[a] == b'G');
+        k.cpg += u64::from(b > a && seq[b - 1] == b'C' && seq[b] == b'G');
+        k
+    }
 }
 
 /// Distribution of distances between neighbouring CpGs (CpGcluster,

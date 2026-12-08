@@ -261,11 +261,20 @@ overlap statistics vs UCSC track on hg38 (expected to differ; report, don't gate
 
 ## 5. Post-processing semantics (shared)
 
-- **Merge** (`--merge-gap G`): union islands with `gap ≤ G`. With
-  `--merge-refilter`, merged islands must still pass the active detector's
-  acceptance filters (`ucsc`: GC/OE/length; `ggf`/`takai-jones`: their thresholds;
-  `cpgcluster`: p-value recomputed on the merged region; `hmm`: optional filters);
-  failing merges revert to the original islands.
+- **Merge** (`--merge-gap G`): left to right, each island joins the group
+  before it when `next.start − prev.end ≤ G`. The merged region is rescored by
+  the detector over the whole span:
+  - `ucsc`: score `cg·cpg + non_cg·(L − 1 − cpg)` (every dinucleotide inside);
+    filters length/GC/O/E (`>`) and score `> min_score`.
+  - `ggf`, `takai-jones`: no score; GC/O/E criteria and length on the whole
+    region (the per-window CpG minimum of `takai-jones` applies to windows only).
+  - `cpgcluster`: p-value of `cpg` CpGs over `L` bp with the contig's (or
+    genome's) background, as for clusters (§3); passes if `< max_p_value`.
+  - `hmm`: optional filters (M7).
+
+  With `--merge-refilter`, a merge whose region fails the filters is not made
+  and the island starts a new group — the same greedy reading as the
+  Takai–Jones join (§2 step 6). Without it every merge is kept.
 - **Flanks / clusters**: see DESIGN §7.
 
 ---

@@ -8,8 +8,10 @@
 //!
 //! Coordinates are 0-based, half-open `[start, end)`, `u64` throughout.
 
+pub mod annotate;
 pub mod detect;
 pub mod error;
+pub mod interval;
 pub mod pipeline;
 pub mod region;
 pub mod seq;

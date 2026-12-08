@@ -135,7 +135,7 @@ pub struct Feature {
     pub side: Option<Side>,                 // shores/shelves
     pub parents: SmallVec<[u32; 2]>,        // island indices (within contig) for flanks/clusters
     pub members: u32,                       // clusters: number of islands
-    pub stats: Option<IslandStats>,         // islands (and merged islands), optionally flanks
+    pub stats: Option<IslandStats>,         // every feature when the sequence is known (not with --chrom-sizes)
     pub score: Option<f64>,                 // algorithm score (UCSC segment score, -log10 p, mean posterior)
     pub p_value: Option<f64>,               // CpGcluster
     pub algorithm: &'static str,
@@ -244,22 +244,33 @@ Algorithm (per contig, islands sorted):
    feature whose `parents` lists all source islands (default; this equals the
    common bedtools `slop | merge | subtract` recipe while keeping attribution).
    `side` is set when all contributing pieces share a side, otherwise `None`.
-   **[OPEN]** offer `--flank-overlap midpoint` (split at midpoint between islands).
+   **[OPEN]** offer `--flank-overlap midpoint` (split at midpoint between islands);
+   deferred past M4 (decision 2026-12-02).
 4. Open sea (optional) = contig minus islands ∪ shores ∪ shelves.
 
 ### 7.2 Merge
 `--merge-gap G`: islands whose gap `next.start - prev.end <= G` are replaced by
-their union. Stats recomputed. `--merge-refilter` re-applies the detector's
-acceptance thresholds to merged islands (if it has any) and keeps the originals
-when the merged region fails. Off by default. Merging changes the island set, so
-it runs **before** flanks and clustering.
+their union, left to right (each island joins the group before it). Stats are
+recomputed, and the detector rescores the merged region (`Detector::evaluator`:
+the `ucsc` segment score, the `cpgcluster` p-value; window detectors have no
+score). `--merge-refilter` re-applies the detector's acceptance filters to each
+merge; a merge that fails is not made and the island starts a new group
+(ALGORITHMS §5). Off by default; `annotate` has no detector, so it rejects
+`--merge-refilter` and merged islands there have no score. Overlapping islands
+(only possible in `annotate` input) always merge, even with `G = 0`. Merging
+changes the island set, so it runs **before** flanks and clustering.
 
 ### 7.3 Cluster
 `--cluster-gap D` (single linkage): consecutive islands with gap `<= D` form a
 cluster. Islands are **not** modified; a `Cluster` feature spanning first-start to
 last-end is emitted with `members` and `parents`. `--cluster-min-members K`
-(default 2) suppresses smaller groups. Cluster stats (optional) are computed over
-the whole span.
+(default 2, at least 1) suppresses smaller groups.
+
+### 7.4 Feature statistics (decision 2026-12-02)
+Every feature — islands, shores, shelves, open sea, clusters — gets
+`IslandStats` over its own span whenever the sequence is known (`detect`,
+`annotate --genome`). With `annotate --chrom-sizes` there is no sequence and the
+statistics columns are `.`.
 
 ---
 
@@ -457,7 +468,8 @@ values (no ACGT bases, fewer than two CpGs) are `.`.
 cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional annotation)
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
-                                         # (stats need --genome; clipping needs sizes)
+                 Statistics/Sequence/Annotation/Output options as `detect`
+                 (no --merge-refilter); -t <N>
 cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table (§10.9)
                  Statistics/Sequence options as `detect`; -o <PATH|->, --no-header, -t <N>
 cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/TSV
@@ -523,6 +535,21 @@ Option validation happens in one place (`cli.rs` → `RunConfig`), producing
 actionable errors. Options of another algorithm are rejected by the parser
 (e.g. `detect ucsc --window 300`). `--config <TOML>` mirroring the CLI is a
 nice-to-have (later).
+
+`annotate` (M4): `--islands` is a BED file (`chrom start end`, further
+columns, blank, `#`, `track` and `browser` lines ignored; `-` = stdin; not
+compressed yet). Islands are sorted per contig; overlapping islands are an
+error suggesting `--merge-gap 0` (decision 2026-12-02). Output follows the
+reference's contig order: `--genome` is read like `detect` input (threaded;
+statistics for every feature), `--chrom-sizes` takes `name size` lines (a
+`.fai` works) and needs no sequence. Islands on contigs missing from the
+reference, or past a contig's end, are errors; contigs excluded by the
+selection options are skipped. The `algorithm` column is `.`.
+
+`--prefix P` writes `P.islands.<ext>` and one file per reported kind
+(`shores`, `shelves`, `opensea`, `clusters`); `<ext>` is `bed`, `tsv` or `txt`
+(`-f ucsc`). IDs and parents are the same as in single-stream output. `-f ucsc`
+lists islands only, so it is rejected together with flank or cluster options.
 
 Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 

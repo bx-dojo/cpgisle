@@ -1,26 +1,30 @@
-//! Validation of `detect` arguments into a [`RunConfig`] — the single place
-//! where option combinations are checked (DESIGN §11).
+//! Validation of `detect`, `annotate` and `stats` arguments into run
+//! configurations — the single place where option combinations are checked
+//! (DESIGN §11).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use clap::error::ErrorKind;
 use cpgisle_core::CoreError;
+use cpgisle_core::annotate::{ClusterParams, FlankParams, MergeParams};
 use cpgisle_core::detect::Detector;
 use cpgisle_core::detect::cpgcluster::{CpgclusterDetector, CpgclusterParams, StatsScope};
 use cpgisle_core::detect::ucsc::{SegmentMode, UcscDetector, UcscParams};
 use cpgisle_core::detect::window::{
     Comparison, Criteria, GgfDetector, GgfParams, TakaiJonesDetector, TakaiJonesParams,
 };
+use cpgisle_core::pipeline::PipelineOptions;
+use cpgisle_core::region::FeatureKind;
 use cpgisle_core::seq::MaskPolicy;
 use cpgisle_core::stats::ObsExpFormula;
 use cpgisle_io::input::InputFormat;
-use cpgisle_io::output::{OutputFormat, WriterOptions};
+use cpgisle_io::output::{OutputFormat, WriterOptions, kind_file_part};
 use regex::Regex;
 
 use crate::cli::{
-    self, CommonArgs, CpgclusterArgs, DetectAlgorithm, GgfArgs, SequenceOpts, StatsArgs,
-    TakaiJonesArgs, UcscArgs,
+    self, AnnotateArgs, AnnotationOpts, CpgclusterArgs, DetectAlgorithm, GgfArgs, OutputOpts,
+    SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
 };
 
 /// A usage error, reported like clap's own errors (exit code 2).
@@ -150,6 +154,55 @@ impl AlgorithmParams {
     }
 }
 
+/// Where features are written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutputTarget {
+    /// One stream: a file, or stdout (`None`).
+    Single(Option<PathBuf>),
+    /// One file per feature kind: `PREFIX.<kind>.<ext>` (`--prefix`).
+    Prefix(String),
+}
+
+/// Validated output settings (shared by `detect` and `annotate`).
+#[derive(Debug, Clone)]
+pub struct OutputConfig {
+    /// Output format.
+    pub format: OutputFormat,
+    /// Destination.
+    pub target: OutputTarget,
+    /// Writer options; `track_line` is filled per writer by
+    /// [`OutputConfig::writer_options`].
+    pub writer: WriterOptions,
+    /// Feature kinds reported, in output kind order.
+    pub kinds: Vec<FeatureKind>,
+    /// Label for BED track lines (`--track-line`), e.g. the algorithm.
+    pub track_label: Option<String>,
+}
+
+impl OutputConfig {
+    /// Writer options for the single stream (`None`) or one kind's file.
+    pub fn writer_options(&self, kind: Option<FeatureKind>) -> WriterOptions {
+        let track_line = self.track_label.as_ref().map(|label| match kind {
+            None => format!("track name=\"cpgisle\" description=\"CpG islands (cpgisle {label})\""),
+            Some(k) => format!(
+                "track name=\"cpgisle_{}\" description=\"{} (cpgisle {label})\"",
+                kind_file_part(k),
+                match k {
+                    FeatureKind::Island => "CpG islands",
+                    FeatureKind::Shore => "CpG shores",
+                    FeatureKind::Shelf => "CpG shelves",
+                    FeatureKind::OpenSea => "Open sea",
+                    FeatureKind::Cluster => "CpG island clusters",
+                }
+            ),
+        });
+        WriterOptions {
+            track_line,
+            ..self.writer.clone()
+        }
+    }
+}
+
 /// Validated configuration of a `detect` run.
 #[derive(Debug, Clone)]
 pub struct RunConfig {
@@ -163,14 +216,10 @@ pub struct RunConfig {
     pub selection: ContigSelection,
     /// Algorithm and parameters.
     pub algorithm: AlgorithmParams,
-    /// Obs/exp formula for reported statistics.
-    pub formula: ObsExpFormula,
-    /// Output path; `None` = stdout.
-    pub output: Option<PathBuf>,
-    /// Output format.
-    pub format: OutputFormat,
-    /// Writer options (provenance, BED extras, track line).
-    pub writer: WriterOptions,
+    /// Statistics formula, merging, flanks and clusters.
+    pub pipeline: PipelineOptions,
+    /// Output settings.
+    pub output: OutputConfig,
     /// Worker threads (0 = all logical cores).
     pub threads: usize,
     /// Show a progress indicator on stderr.
@@ -202,38 +251,24 @@ impl RunConfig {
         algorithm
             .detector()
             .map_err(|e| UsageError::invalid(e.to_string()))?;
-        check_implemented(c)?;
-        let (format, output) = output_target(c)?;
         let s = &c.sequence;
-        let o = &c.output;
-        let mask = mask_policy(s);
-        let selection = contig_selection(s)?;
-        let input_format = input_format(s);
-
+        check_implemented(s)?;
+        check_stdin(&c.inputs)?;
+        let pipeline = pipeline_options(&c.annotation, formula, true)?;
+        let output = output_config(&c.output, &pipeline, alg.name())?;
         let mut cfg = Self {
             inputs: c.inputs.clone(),
-            input_format,
-            mask,
-            selection,
+            input_format: input_format(s),
+            mask: mask_policy(s),
+            selection: contig_selection(s)?,
             algorithm,
-            formula,
+            pipeline,
             output,
-            format,
-            writer: WriterOptions {
-                bed_extra: o.bed_extra,
-                provenance: None,
-                track_line: o.track_line.then(|| {
-                    format!(
-                        "track name=\"cpgisle\" description=\"CpG islands (cpgisle {})\"",
-                        alg.name()
-                    )
-                }),
-            },
             threads: c.performance.threads,
             progress: false,
         };
-        if !o.no_header {
-            cfg.writer.provenance = Some(cfg.provenance());
+        if !c.output.no_header {
+            cfg.output.writer.provenance = Some(cfg.provenance());
         }
         Ok(cfg)
     }
@@ -248,13 +283,122 @@ impl RunConfig {
             self.algorithm.name(),
             self.algorithm.describe()
         );
-        describe_inputs(
-            &mut s,
-            self.formula,
-            self.mask,
-            &self.inputs,
-            &self.selection,
+        describe_annotation(&mut s, &self.pipeline);
+        describe_inputs(&mut s, self.pipeline.formula, self.mask, &self.inputs);
+        describe_selection(&mut s, &self.selection);
+        s
+    }
+}
+
+/// Sequence source of `annotate`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reference {
+    /// `--genome`: contig lengths and sequences (statistics).
+    Genome {
+        /// Sequence file (`-` = stdin).
+        path: PathBuf,
+        /// Input format.
+        format: InputFormat,
+        /// Soft-mask policy.
+        mask: MaskPolicy,
+    },
+    /// `--chrom-sizes`: contig lengths only.
+    ChromSizes(PathBuf),
+}
+
+/// Validated configuration of an `annotate` run.
+#[derive(Debug, Clone)]
+pub struct AnnotateConfig {
+    /// Island BED file (`-` = stdin).
+    pub islands: PathBuf,
+    /// Genome or chrom sizes.
+    pub reference: Reference,
+    /// Contig selection.
+    pub selection: ContigSelection,
+    /// Statistics formula, merging, flanks and clusters.
+    pub pipeline: PipelineOptions,
+    /// Output settings.
+    pub output: OutputConfig,
+    /// Worker threads (0 = all logical cores).
+    pub threads: usize,
+    /// Show a progress indicator on stderr.
+    pub progress: bool,
+}
+
+impl AnnotateConfig {
+    /// Validate the arguments of `cpgisle annotate`.
+    ///
+    /// # Errors
+    /// On invalid or not-yet-supported option combinations.
+    pub fn from_args(a: &AnnotateArgs) -> Result<Self, UsageError> {
+        let s = &a.sequence;
+        check_implemented(s)?;
+        let stdin = [Some(&a.islands), a.genome.as_ref(), a.chrom_sizes.as_ref()]
+            .into_iter()
+            .flatten()
+            .filter(|p| p.as_os_str() == "-")
+            .count();
+        if stdin > 1 {
+            return Err(UsageError::invalid(
+                "standard input (-) can be read only once",
+            ));
+        }
+        let reference = match (&a.genome, &a.chrom_sizes) {
+            (Some(path), _) => Reference::Genome {
+                path: path.clone(),
+                format: input_format(s),
+                mask: mask_policy(s),
+            },
+            (None, Some(path)) => {
+                if s.mask != cli::MaskPolicy::None || s.input_format != cli::InputFormat::Auto {
+                    return Err(UsageError::conflict(
+                        "--mask and --input-format apply only with --genome",
+                    ));
+                }
+                Reference::ChromSizes(path.clone())
+            }
+            (None, None) => unreachable!("clap requires --genome or --chrom-sizes"),
+        };
+        let formula = obs_exp_formula(a.statistics.obs_exp_formula);
+        let pipeline = pipeline_options(&a.annotation, formula, false)?;
+        let output = output_config(&a.output, &pipeline, "annotate")?;
+        let mut cfg = Self {
+            islands: a.islands.clone(),
+            reference,
+            selection: contig_selection(s)?,
+            pipeline,
+            output,
+            threads: a.threads,
+            progress: false,
+        };
+        if !a.output.no_header {
+            cfg.output.writer.provenance = Some(cfg.provenance());
+        }
+        Ok(cfg)
+    }
+
+    /// Tool version, inputs and every parameter that affects results.
+    pub fn provenance(&self) -> String {
+        let mut s = format!(
+            "cpgisle {} annotate islands={}",
+            env!("CARGO_PKG_VERSION"),
+            basename(&self.islands)
         );
+        describe_annotation(&mut s, &self.pipeline);
+        match &self.reference {
+            Reference::Genome { path, mask, .. } => {
+                describe_inputs(
+                    &mut s,
+                    self.pipeline.formula,
+                    *mask,
+                    std::slice::from_ref(path),
+                );
+            }
+            Reference::ChromSizes(path) => {
+                let _ = write!(s, " chrom_sizes={}", basename(path));
+            }
+        }
+        describe_selection(&mut s, &self.selection);
         s
     }
 }
@@ -299,21 +443,48 @@ impl StatsConfig {
         };
         if !a.no_header {
             let mut s = format!("cpgisle {} stats", env!("CARGO_PKG_VERSION"));
-            describe_inputs(&mut s, cfg.formula, cfg.mask, &cfg.inputs, &cfg.selection);
+            describe_inputs(&mut s, cfg.formula, cfg.mask, &cfg.inputs);
+            describe_selection(&mut s, &cfg.selection);
             cfg.provenance = Some(s);
         }
         Ok(cfg)
     }
 }
 
-/// Provenance: statistics, masking, inputs and contig selection.
-fn describe_inputs(
-    s: &mut String,
-    formula: ObsExpFormula,
-    mask: MaskPolicy,
-    inputs: &[PathBuf],
-    sel: &ContigSelection,
-) {
+/// Provenance: merging, flanks and clusters (only those enabled).
+fn describe_annotation(s: &mut String, p: &PipelineOptions) {
+    if let Some(m) = p.merge {
+        let _ = write!(s, " merge_gap={} merge_refilter={}", m.gap, m.refilter);
+    }
+    let f = &p.flanks;
+    if f.any() {
+        let kinds: Vec<&str> = [
+            (f.shores, "shores"),
+            (f.shelves, "shelves"),
+            (f.open_sea, "open_sea"),
+        ]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+        let _ = write!(
+            s,
+            " flanks={} shore_width={} shelf_width={}",
+            kinds.join(","),
+            f.shore_width,
+            f.shelf_width
+        );
+    }
+    if let Some(c) = p.cluster {
+        let _ = write!(
+            s,
+            " cluster_gap={} cluster_min_members={}",
+            c.gap, c.min_members
+        );
+    }
+}
+
+/// Provenance: statistics, masking and inputs.
+fn describe_inputs(s: &mut String, formula: ObsExpFormula, mask: MaskPolicy, inputs: &[PathBuf]) {
     let _ = write!(
         s,
         " obs_exp_formula={} mask={} inputs=",
@@ -328,6 +499,10 @@ fn describe_inputs(
     );
     let names: Vec<String> = inputs.iter().map(|p| basename(p)).collect();
     s.push_str(&names.join(","));
+}
+
+/// Provenance: contig selection.
+fn describe_selection(s: &mut String, sel: &ContigSelection) {
     if let Some(list) = &sel.names {
         let _ = write!(s, " contigs={}", list.join(","));
     }
@@ -399,36 +574,68 @@ fn contig_selection(s: &SequenceOpts) -> Result<ContigSelection, UsageError> {
 }
 
 /// Options planned for later milestones are reported, not silently ignored.
-fn check_implemented(c: &CommonArgs) -> Result<(), UsageError> {
-    let s = &c.sequence;
-    let an = &c.annotation;
-    let o = &c.output;
-    let later: [(&str, bool, &str); 5] = [
-        (
-            "--shores/--shelves/--open-sea",
-            an.shores || an.shelves || an.open_sea,
-            "M4",
-        ),
-        ("--merge-gap", an.merge_gap.is_some(), "M4"),
-        ("--cluster-gap", an.cluster_gap.is_some(), "M4"),
-        ("--prefix", o.prefix.is_some(), "M4"),
-        (
-            "--input-format 2bit",
-            s.input_format == cli::InputFormat::TwoBit,
-            "M5",
-        ),
-    ];
-    if let Some((flag, _, m)) = later.iter().find(|(_, set, _)| *set) {
-        return Err(UsageError::unsupported(format!(
-            "{flag} is not implemented yet (planned for {m})"
-        )));
+fn check_implemented(s: &SequenceOpts) -> Result<(), UsageError> {
+    if s.input_format == cli::InputFormat::TwoBit {
+        return Err(UsageError::unsupported(
+            "--input-format 2bit is not implemented yet (planned for M5)",
+        ));
     }
     Ok(())
 }
 
-/// Output format and destination (`None` = stdout).
-fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), UsageError> {
-    let o = &c.output;
+/// Merging, flank and cluster options. `--merge-refilter` needs the
+/// detector's filters, so only `detect` (`has_detector`) accepts it.
+fn pipeline_options(
+    an: &AnnotationOpts,
+    formula: ObsExpFormula,
+    has_detector: bool,
+) -> Result<PipelineOptions, UsageError> {
+    if an.shores && an.shore_width == 0 {
+        return Err(UsageError::invalid(
+            "--shore-width must be at least 1 with --shores",
+        ));
+    }
+    if an.shelves && an.shelf_width == 0 {
+        return Err(UsageError::invalid(
+            "--shelf-width must be at least 1 with --shelves",
+        ));
+    }
+    if an.cluster_min_members == 0 {
+        return Err(UsageError::invalid(
+            "--cluster-min-members must be at least 1",
+        ));
+    }
+    if an.merge_refilter && !has_detector {
+        return Err(UsageError::conflict(
+            "--merge-refilter re-applies a detector's filters and is only available with `detect`",
+        ));
+    }
+    Ok(PipelineOptions {
+        formula,
+        merge: an.merge_gap.map(|gap| MergeParams {
+            gap,
+            refilter: an.merge_refilter,
+        }),
+        flanks: FlankParams {
+            shore_width: an.shore_width,
+            shelf_width: an.shelf_width,
+            shores: an.shores,
+            shelves: an.shelves,
+            open_sea: an.open_sea,
+        },
+        cluster: an.cluster_gap.map(|gap| ClusterParams {
+            gap,
+            min_members: an.cluster_min_members,
+        }),
+    })
+}
+
+/// Output format, destination and the reported feature kinds.
+fn output_config(
+    o: &OutputOpts,
+    pipeline: &PipelineOptions,
+    label: &str,
+) -> Result<OutputConfig, UsageError> {
     let format = match o.format {
         cli::OutputFormat::Bed => OutputFormat::Bed,
         cli::OutputFormat::Ucsc => OutputFormat::Ucsc,
@@ -444,9 +651,41 @@ fn output_target(c: &CommonArgs) -> Result<(OutputFormat, Option<PathBuf>), Usag
             "--bed-extra and --track-line only apply to -f bed",
         ));
     }
-    let output = output_path(o.output.as_ref())?;
-    check_stdin(&c.inputs)?;
-    Ok((format, output))
+    let f = &pipeline.flanks;
+    let kinds: Vec<FeatureKind> = [
+        (true, FeatureKind::Island),
+        (f.shores, FeatureKind::Shore),
+        (f.shelves, FeatureKind::Shelf),
+        (f.open_sea, FeatureKind::OpenSea),
+        (pipeline.cluster.is_some(), FeatureKind::Cluster),
+    ]
+    .into_iter()
+    .filter_map(|(on, k)| on.then_some(k))
+    .collect();
+    if format == OutputFormat::Ucsc && kinds.len() > 1 {
+        return Err(UsageError::conflict(
+            "-f ucsc writes islands only; use -f bed or -f tsv with --shores, --shelves, \
+             --open-sea or --cluster-gap",
+        ));
+    }
+    let target = match &o.prefix {
+        Some(prefix) if prefix.is_empty() => {
+            return Err(UsageError::invalid("--prefix must not be empty"));
+        }
+        Some(prefix) => OutputTarget::Prefix(prefix.clone()),
+        None => OutputTarget::Single(output_path(o.output.as_ref())?),
+    };
+    Ok(OutputConfig {
+        format,
+        target,
+        writer: WriterOptions {
+            bed_extra: o.bed_extra,
+            provenance: None,
+            track_line: None,
+        },
+        kinds,
+        track_label: o.track_line.then(|| label.to_owned()),
+    })
 }
 
 /// `-o`: `-` is stdout; bgzip output comes in M5.
@@ -573,10 +812,13 @@ mod tests {
     fn defaults() {
         let c = cfg(&[]).unwrap();
         assert_eq!(c.algorithm, AlgorithmParams::Ucsc(UcscParams::default()));
-        assert_eq!(c.format, OutputFormat::Bed);
+        assert_eq!(c.output.format, OutputFormat::Bed);
         assert_eq!(c.mask, MaskPolicy::Ignore);
-        assert!(c.output.is_none());
-        assert!(c.writer.provenance.is_some());
+        assert_eq!(c.output.target, OutputTarget::Single(None));
+        assert_eq!(c.output.kinds, vec![FeatureKind::Island]);
+        assert!(c.output.writer.provenance.is_some());
+        assert!(c.pipeline.merge.is_none() && c.pipeline.cluster.is_none());
+        assert!(!c.pipeline.flanks.any());
     }
 
     #[test]
@@ -608,8 +850,7 @@ mod tests {
     #[test]
     fn later_milestones_are_reported() {
         for args in [
-            &["--shores"][..],
-            &["-f", "gff3"],
+            &["-f", "gff3"][..],
             &["-o", "x.bed.gz"],
             &["--input-format", "2bit"],
         ] {
@@ -728,6 +969,145 @@ mod tests {
 
     #[test]
     fn no_header_drops_provenance() {
-        assert!(cfg(&["--no-header"]).unwrap().writer.provenance.is_none());
+        assert!(
+            cfg(&["--no-header"])
+                .unwrap()
+                .output
+                .writer
+                .provenance
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn annotation_options() {
+        let c = cfg(&[
+            "--shores",
+            "--shelves",
+            "--shelf-width",
+            "1000",
+            "--merge-gap",
+            "50",
+            "--merge-refilter",
+            "--cluster-gap",
+            "300",
+            "--prefix",
+            "out/p",
+        ])
+        .unwrap();
+        let p = &c.pipeline;
+        assert_eq!(
+            p.merge,
+            Some(MergeParams {
+                gap: 50,
+                refilter: true
+            })
+        );
+        assert_eq!(
+            (p.flanks.shores, p.flanks.shelves, p.flanks.open_sea),
+            (true, true, false)
+        );
+        assert_eq!((p.flanks.shore_width, p.flanks.shelf_width), (2000, 1000));
+        assert_eq!(
+            p.cluster,
+            Some(ClusterParams {
+                gap: 300,
+                min_members: 2
+            })
+        );
+        assert_eq!(
+            c.output.kinds,
+            vec![
+                FeatureKind::Island,
+                FeatureKind::Shore,
+                FeatureKind::Shelf,
+                FeatureKind::Cluster
+            ]
+        );
+        assert_eq!(c.output.target, OutputTarget::Prefix("out/p".into()));
+        assert!(c.provenance().contains(
+            "detect ucsc min_length=200 min_gc=0.5 min_obs_exp=0.6 cg_score=17 non_cg_score=-1 \
+             min_score=0 segment_mode=rt merge_gap=50 merge_refilter=true flanks=shores,shelves \
+             shore_width=2000 shelf_width=1000 cluster_gap=300 cluster_min_members=2 obs_exp_formula=ggf"
+        ));
+        for (args, msg) in [
+            (
+                &["--shores", "--shore-width", "0"][..],
+                "--shore-width must be at least 1",
+            ),
+            (
+                &["--cluster-gap", "5", "--cluster-min-members", "0"],
+                "at least 1",
+            ),
+            (&["-f", "ucsc", "--open-sea"], "-f ucsc writes islands only"),
+            (&["--prefix", ""], "--prefix must not be empty"),
+        ] {
+            let e = cfg(args).unwrap_err();
+            assert!(e.msg.contains(msg), "{args:?}: {}", e.msg);
+        }
+        assert!(cfg(&["-f", "ucsc", "--merge-gap", "5"]).is_ok());
+        let t = cfg(&["--track-line", "--shores", "--prefix", "p"]).unwrap();
+        assert_eq!(
+            t.output
+                .writer_options(Some(FeatureKind::Shore))
+                .track_line
+                .unwrap(),
+            "track name=\"cpgisle_shores\" description=\"CpG shores (cpgisle ucsc)\""
+        );
+    }
+
+    fn annotate_cfg(args: &[&str]) -> Result<AnnotateConfig, UsageError> {
+        let mut v = vec!["cpgisle", "annotate", "--islands", "isl.bed"];
+        v.extend_from_slice(args);
+        let Command::Annotate(a) = Cli::try_parse_from(v).unwrap().command else {
+            unreachable!("parsed `annotate`")
+        };
+        AnnotateConfig::from_args(&a)
+    }
+
+    #[test]
+    fn annotate_options() {
+        let c = annotate_cfg(&["--genome", "g.fa", "--mask", "soft", "--shores"]).unwrap();
+        assert_eq!(
+            c.reference,
+            Reference::Genome {
+                path: "g.fa".into(),
+                format: InputFormat::Auto,
+                mask: MaskPolicy::SoftToN
+            }
+        );
+        assert!(c.provenance().ends_with(
+            "annotate islands=isl.bed flanks=shores shore_width=2000 shelf_width=2000 \
+             obs_exp_formula=ggf mask=soft inputs=g.fa"
+        ));
+        let c = annotate_cfg(&["--chrom-sizes", "s.txt", "--contigs", "chr1"]).unwrap();
+        assert_eq!(c.reference, Reference::ChromSizes("s.txt".into()));
+        assert!(
+            c.provenance()
+                .ends_with("annotate islands=isl.bed chrom_sizes=s.txt contigs=chr1")
+        );
+        for (args, msg) in [
+            (
+                &["--chrom-sizes", "s", "--mask", "soft"][..],
+                "only with --genome",
+            ),
+            (
+                &["--genome", "g", "--merge-gap", "0", "--merge-refilter"],
+                "only available with `detect`",
+            ),
+        ] {
+            let e = annotate_cfg(args).unwrap_err();
+            assert!(e.msg.contains(msg), "{args:?}: {}", e.msg);
+        }
+        let mut v = vec!["cpgisle", "annotate", "--islands", "-", "--genome", "-"];
+        let Command::Annotate(a) = Cli::try_parse_from(v.clone()).unwrap().command else {
+            unreachable!()
+        };
+        assert!(AnnotateConfig::from_args(&a).is_err());
+        v.truncate(4);
+        assert!(
+            Cli::try_parse_from(v).is_err(),
+            "--genome or --chrom-sizes is required"
+        );
     }
 }

@@ -6,7 +6,7 @@ pub mod window;
 
 use crate::error::CoreError;
 use crate::seq::ContigView;
-use crate::stats::GenomeStats;
+use crate::stats::{Composition, GenomeStats};
 
 /// A CpG island detection algorithm.
 pub trait Detector: Send + Sync {
@@ -35,12 +35,31 @@ pub trait Detector: Send + Sync {
     /// On invalid detector state.
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError>;
 
+    /// Judge arbitrary regions of `seq` (one whole contig) by the detector's
+    /// own score and acceptance filters, given the region's counts. Used to
+    /// rescore merged islands and for `--merge-refilter` (ALGORITHMS §5).
+    fn evaluator<'a>(&'a self, seq: &'a [u8]) -> Evaluator<'a>;
+
     /// Context (bp) a chunk needs on each side for correct results (M6).
     /// `None` = cannot be chunked safely; run whole contigs.
     fn chunk_overlap(&self) -> Option<u64> {
         None
     }
 }
+
+/// A region judged by a detector ([`Detector::evaluator`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Evaluation {
+    /// The detector's score for the region.
+    pub score: Option<f64>,
+    /// The detector's p-value for the region.
+    pub p_value: Option<f64>,
+    /// Whether the region passes the detector's acceptance filters.
+    pub passes: bool,
+}
+
+/// Judges a region from its counts.
+pub type Evaluator<'a> = Box<dyn Fn(&Composition) -> Evaluation + 'a>;
 
 /// Result of [`Detector::detect`].
 #[derive(Debug, Clone, Default, PartialEq)]

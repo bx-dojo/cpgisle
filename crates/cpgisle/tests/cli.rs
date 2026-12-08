@@ -242,7 +242,8 @@ fn usage_errors_exit_2() {
     for args in [
         &["ucsc", "--window", "300"][..],
         &["ucsc", "-f", "gff3"],
-        &["ucsc", "--shores"],
+        &["ucsc", "-f", "ucsc", "--shores"],
+        &["ucsc", "--shores", "--shore-width", "0"],
         &["ucsc", "-f", "tsv", "--bed-extra"],
         &["ucsc", "--min-gc", "2"],
         &["ggf", "--cg-score", "3"],
@@ -629,4 +630,279 @@ fn stats_rejects_duplicate_contig_names() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("duplicate contig name 'planted'"));
+}
+
+/// Annotation flags used by the tests below (widths fit the small fixtures).
+const ANNOTATION: [&str; 10] = [
+    "--shores",
+    "--shore-width",
+    "150",
+    "--shelves",
+    "--shelf-width",
+    "200",
+    "--open-sea",
+    "--cluster-gap",
+    "900",
+    "--bed-extra",
+];
+
+#[test]
+fn annotation_snapshot() {
+    let mut args = ANNOTATION.to_vec();
+    args.push("--track-line");
+    insta::assert_snapshot!(detect(&["multi.fa"], &args));
+    // Statistics for every kind in TSV.
+    let tsv = detect(&["multi.fa"], &[&ANNOTATION[..9], &["-f", "tsv"]].concat());
+    for row in tsv.lines().filter(|l| !l.starts_with('#')) {
+        let f: Vec<&str> = row.split('\t').collect();
+        assert_ne!(f[9], ".", "cpg missing: {row}");
+    }
+}
+
+#[test]
+fn merging_rescores_and_refilters() {
+    // chrD has islands [306, 700) and [1501, 1891): 801 bp apart.
+    let merged = detect(
+        &["multi.fa"],
+        &["--merge-gap", "801", "-f", "tsv", "--no-header"],
+    );
+    let chrd: Vec<Vec<&str>> = merged
+        .lines()
+        .filter(|l| l.starts_with("chrD"))
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert_eq!(chrd.len(), 1);
+    assert_eq!((chrd[0][1], chrd[0][2]), ("306", "1891"));
+    assert!(merged.contains("merge_gap=801") || !merged.starts_with("##"));
+    // Too far apart to merge with a smaller gap.
+    let apart = detect(&["multi.fa"], &["--merge-gap", "800"]);
+    assert_eq!(apart, detect(&["multi.fa"], &[]));
+    // The merged chrD region (GC 0.54) passes the default filters but not
+    // GC > 0.6, which each island alone does (GC 0.71).
+    let strict = ["--min-gc", "0.6", "--no-header"];
+    let refilter = detect(
+        &["multi.fa"],
+        &[&strict[..], &["--merge-gap", "801", "--merge-refilter"]].concat(),
+    );
+    assert_eq!(refilter, detect(&["multi.fa"], &strict));
+    // With the default GC threshold the merge is kept.
+    let kept = detect(
+        &["multi.fa"],
+        &["--no-header", "--merge-gap", "801", "--merge-refilter"],
+    );
+    assert!(kept.contains("chrD\t306\t1891\t"), "{kept}");
+    // Merged islands are rescored: 109 CpGs × 17 − 1475 other dinucleotides.
+    assert!(
+        merged
+            .lines()
+            .any(|l| l.starts_with("chrD\t306\t1891\t") && l.contains("\t378\t"))
+    );
+}
+
+#[test]
+fn annotation_is_identical_across_thread_counts() {
+    let fa = many_contigs_fasta();
+    for algorithm in ["takai-jones", "cpgcluster"] {
+        let run = |t: &str| {
+            detect_path_with(
+                algorithm,
+                fa.path(),
+                &[
+                    &ANNOTATION[..7],
+                    &[
+                        "--cluster-gap",
+                        "2500",
+                        "--merge-gap",
+                        "50",
+                        "--merge-refilter",
+                        "-f",
+                        "tsv",
+                        "-t",
+                        t,
+                    ],
+                ]
+                .concat(),
+            )
+        };
+        let one = run("1");
+        let count = |k: &str| one.matches(&format!("\t{k}\t")).count();
+        assert!(
+            count("shore") > 0 && count("cluster") > 0,
+            "{algorithm}: {} shores, {} clusters",
+            count("shore"),
+            count("cluster")
+        );
+        assert_eq!(one, run("8"), "{algorithm}");
+    }
+}
+
+#[test]
+fn prefix_splits_by_kind() {
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("out");
+    let prefix_str = prefix.to_str().unwrap();
+    let single = detect(&["multi.fa"], &ANNOTATION);
+    let none = detect(
+        &["multi.fa"],
+        &[&ANNOTATION[..], &["--prefix", prefix_str]].concat(),
+    );
+    assert_eq!(none, "", "nothing on stdout");
+    let mut joined: Vec<String> = Vec::new();
+    for (part, id) in [
+        ("islands", "cgi_"),
+        ("shores", "shore_"),
+        ("shelves", "shelf_"),
+        ("opensea", "opensea_"),
+        ("clusters", "cluster_"),
+    ] {
+        let text = fs::read_to_string(format!("{prefix_str}.{part}.bed")).unwrap();
+        let expected: Vec<&str> = single
+            .lines()
+            .filter(|l| l.split('\t').nth(3).unwrap().starts_with(id))
+            .collect();
+        assert_eq!(text.lines().collect::<Vec<_>>(), expected, "{part}");
+        assert!(!expected.is_empty(), "{part}");
+        joined.extend(text.lines().map(str::to_owned));
+    }
+    assert_eq!(joined.len(), single.lines().count());
+    // -o and --prefix conflict.
+    cpgisle()
+        .args(["detect", "ucsc", "-o", "x", "--prefix", prefix_str])
+        .arg(fixture("multi.fa"))
+        .assert()
+        .code(2);
+}
+
+/// Run `annotate` with `args`, expect success, return stdout.
+fn annotate(args: &[&str]) -> String {
+    let out = cpgisle().arg("annotate").args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "annotate {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// Write `text` to a temporary file.
+fn temp_file(text: &str) -> tempfile::NamedTempFile {
+    let mut f = tempfile::NamedTempFile::new().unwrap();
+    std::io::Write::write_all(&mut f, text.as_bytes()).unwrap();
+    f
+}
+
+#[test]
+fn annotate_reproduces_detect_annotation() {
+    let multi = fixture("multi.fa");
+    let multi = multi.to_str().unwrap();
+    // Islands found by `detect`, as plain BED.
+    let islands = temp_file(&detect(&["multi.fa"], &[]));
+    let isl = islands.path().to_str().unwrap();
+    let sizes_text: String = stats(&[multi, "--no-header"])
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .map(|l| l.split('\t').take(2).collect::<Vec<_>>().join("\t") + "\n")
+        .collect();
+    let sizes = temp_file(&sizes_text);
+    let flags = &ANNOTATION[..9];
+    let from_detect = detect(&["multi.fa"], flags);
+    let with_genome = annotate(&[&["--islands", isl, "--genome", multi], flags].concat());
+    let with_sizes = annotate(
+        &[
+            &[
+                "--islands",
+                isl,
+                "--chrom-sizes",
+                sizes.path().to_str().unwrap(),
+            ],
+            flags,
+        ]
+        .concat(),
+    );
+    assert_eq!(with_genome, from_detect);
+    assert_eq!(with_sizes, from_detect);
+    // Statistics only with the genome.
+    let tsv_genome =
+        annotate(&[&["--islands", isl, "--genome", multi, "-f", "tsv"], flags].concat());
+    let tsv_detect = detect(&["multi.fa"], &[flags, &["-f", "tsv"]].concat());
+    let stats_cols = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| l.split('\t').take(16).collect::<Vec<_>>().join("\t"))
+            .collect()
+    };
+    assert_eq!(stats_cols(&tsv_genome), stats_cols(&tsv_detect));
+    assert!(tsv_genome.contains("## cpgisle ") && tsv_genome.contains(" annotate islands="));
+    let tsv_sizes = annotate(
+        &[
+            &[
+                "--islands",
+                isl,
+                "--chrom-sizes",
+                sizes.path().to_str().unwrap(),
+                "-f",
+                "tsv",
+            ],
+            flags,
+        ]
+        .concat(),
+    );
+    let row: Vec<&str> = tsv_sizes.lines().nth(2).unwrap().split('\t').collect();
+    assert_eq!(
+        (row[9], row[18]),
+        (".", "."),
+        "no stats, no algorithm: {row:?}"
+    );
+    // Thread counts do not matter.
+    let t1 = annotate(&[&["--islands", isl, "--genome", multi, "-t", "1"], flags].concat());
+    assert_eq!(
+        t1,
+        annotate(&[&["--islands", isl, "--genome", multi, "-t", "8"], flags].concat())
+    );
+}
+
+#[test]
+fn annotate_errors() {
+    let multi = fixture("multi.fa");
+    let multi = multi.to_str().unwrap();
+    let run = |bed: &str, extra: &[&str]| {
+        let f = temp_file(bed);
+        cpgisle()
+            .args(["annotate", "--islands", f.path().to_str().unwrap()])
+            .args(extra)
+            .assert()
+    };
+    run("chrA\t10\t100\nchrA\t50\t200\n", &["--genome", multi])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "overlapping islands chrA:10-100 and chrA:50-200; merge them with --merge-gap 0",
+        ));
+    // Merging resolves the overlap.
+    run(
+        "chrA\t10\t100\nchrA\t50\t200\n",
+        &["--genome", multi, "--merge-gap", "0"],
+    )
+    .success()
+    .stdout(predicate::str::contains("chrA\t10\t200\tcgi_000001"));
+    run("chrB\t700\t900\n", &["--genome", multi])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "extends past the end of contig chrB (800 bp)",
+        ));
+    run("chrX\t1\t5\n", &["--genome", multi])
+        .code(1)
+        .stderr(predicate::str::contains(
+            "islands on contig chrX not in the genome",
+        ));
+    // Unless the contig is not selected.
+    run("chrX\t1\t5\n", &["--genome", multi, "--exclude-regex", "X"]).success();
+    run("chrX\t1\t5\n", &["--chrom-sizes", multi])
+        .code(1)
+        .stderr(predicate::str::contains("size 'first' is not"));
+    run("chrA\t1\t5\n", &[]).code(2);
+    run(
+        "chrA\t1\t5\n",
+        &["--genome", multi, "--merge-gap", "1", "--merge-refilter"],
+    )
+    .code(2);
 }
