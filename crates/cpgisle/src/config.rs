@@ -1,4 +1,4 @@
-//! Validation of `detect`, `annotate` and `stats` arguments into run
+//! Validation of `detect`, `annotate`, `stats` and `profile` arguments into run
 //! configurations — the single place where option combinations are checked
 //! (DESIGN §11).
 
@@ -15,6 +15,7 @@ use cpgisle_core::detect::window::{
     Comparison, Criteria, GgfDetector, GgfParams, TakaiJonesDetector, TakaiJonesParams,
 };
 use cpgisle_core::pipeline::PipelineOptions;
+use cpgisle_core::profile::{Metric, ProfileParams};
 use cpgisle_core::region::FeatureKind;
 use cpgisle_core::seq::MaskPolicy;
 use cpgisle_core::stats::ObsExpFormula;
@@ -24,7 +25,7 @@ use regex::Regex;
 
 use crate::cli::{
     self, AnnotateArgs, AnnotationOpts, CpgclusterArgs, DetectAlgorithm, GgfArgs, OutputOpts,
-    SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
+    ProfileArgs, SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
 };
 
 /// A usage error, reported like clap's own errors (exit code 2).
@@ -252,7 +253,6 @@ impl RunConfig {
             .detector()
             .map_err(|e| UsageError::invalid(e.to_string()))?;
         let s = &c.sequence;
-        check_implemented(s)?;
         check_stdin(&c.inputs)?;
         let pipeline = pipeline_options(&c.annotation, formula, true)?;
         let output = output_config(&c.output, &pipeline, alg.name())?;
@@ -332,7 +332,6 @@ impl AnnotateConfig {
     /// On invalid or not-yet-supported option combinations.
     pub fn from_args(a: &AnnotateArgs) -> Result<Self, UsageError> {
         let s = &a.sequence;
-        check_implemented(s)?;
         let stdin = [Some(&a.islands), a.genome.as_ref(), a.chrom_sizes.as_ref()]
             .into_iter()
             .flatten()
@@ -437,7 +436,7 @@ impl StatsConfig {
             mask: mask_policy(&a.sequence),
             selection: contig_selection(&a.sequence)?,
             formula: obs_exp_formula(a.statistics.obs_exp_formula),
-            output: output_path(a.output.as_ref())?,
+            output: output_path(a.output.as_ref()),
             provenance: None,
             threads: a.threads,
         };
@@ -448,6 +447,158 @@ impl StatsConfig {
             cfg.provenance = Some(s);
         }
         Ok(cfg)
+    }
+}
+
+/// Where `profile` writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProfileOutput {
+    /// TSV with every metric; `None` = stdout.
+    Tsv(Option<PathBuf>),
+    /// bedGraph of one metric; `None` = stdout.
+    BedGraph(Option<PathBuf>),
+    /// bedGraph, one file per metric: `PREFIX.<metric>.bedgraph`.
+    BedGraphPrefix(String),
+}
+
+/// Validated configuration of a `profile` run.
+#[derive(Debug, Clone)]
+pub struct ProfileConfig {
+    /// Input files (`-` = stdin).
+    pub inputs: Vec<PathBuf>,
+    /// Input format.
+    pub input_format: InputFormat,
+    /// Soft-mask policy.
+    pub mask: MaskPolicy,
+    /// Contig selection.
+    pub selection: ContigSelection,
+    /// Obs/exp formula.
+    pub formula: ObsExpFormula,
+    /// Window geometry.
+    pub params: ProfileParams,
+    /// Metrics, in the order given, without repeats.
+    pub metrics: Vec<Metric>,
+    /// Destination.
+    pub output: ProfileOutput,
+    /// TSV provenance line; `None` with `--no-header`.
+    pub provenance: Option<String>,
+    /// Write `track type=bedGraph` lines.
+    pub track_line: bool,
+    /// Worker threads (0 = all cores).
+    pub threads: usize,
+}
+
+impl ProfileConfig {
+    /// Validate the arguments of `cpgisle profile`.
+    ///
+    /// # Errors
+    /// On invalid option values or combinations.
+    pub fn from_args(a: &ProfileArgs) -> Result<Self, UsageError> {
+        check_stdin(&a.inputs)?;
+        let window = a.window;
+        let step = a.step.unwrap_or(window);
+        if window == 0 || u32::try_from(window).is_err() {
+            return Err(UsageError::invalid(format!(
+                "--window must be between 1 and {} (got {window})",
+                u32::MAX
+            )));
+        }
+        if step == 0 || step > window {
+            return Err(UsageError::invalid(format!(
+                "--step must be between 1 and the window length {window} (got {step})"
+            )));
+        }
+        let mut metrics: Vec<Metric> = Vec::new();
+        for m in &a.metric {
+            let m = match m {
+                cli::ProfileMetric::Gc => Metric::Gc,
+                cli::ProfileMetric::ObsExp => Metric::ObsExp,
+                cli::ProfileMetric::CpgDensity => Metric::CpgDensity,
+                cli::ProfileMetric::CpgCount => Metric::CpgCount,
+            };
+            if !metrics.contains(&m) {
+                metrics.push(m);
+            }
+        }
+        let output = match (a.format, &a.prefix) {
+            (cli::ProfileFormat::Tsv, Some(_)) => {
+                return Err(UsageError::conflict(
+                    "--prefix applies to -f bedgraph (one file per metric); TSV holds all metrics in one file",
+                ));
+            }
+            (cli::ProfileFormat::Tsv, None) => ProfileOutput::Tsv(output_path(a.output.as_ref())),
+            (cli::ProfileFormat::Bedgraph, Some(p)) if p.is_empty() => {
+                return Err(UsageError::invalid("--prefix must not be empty"));
+            }
+            (cli::ProfileFormat::Bedgraph, Some(p)) => ProfileOutput::BedGraphPrefix(p.clone()),
+            (cli::ProfileFormat::Bedgraph, None) => {
+                if metrics.len() > 1 {
+                    return Err(UsageError::conflict(format!(
+                        "bedGraph holds one metric ({} requested); choose one with --metric, or \
+                         write one file per metric with --prefix",
+                        metrics.len()
+                    )));
+                }
+                ProfileOutput::BedGraph(output_path(a.output.as_ref()))
+            }
+        };
+        if a.track_line && a.format != cli::ProfileFormat::Bedgraph {
+            return Err(UsageError::conflict(
+                "--track-line only applies to -f bedgraph",
+            ));
+        }
+        let mut cfg = Self {
+            inputs: a.inputs.clone(),
+            input_format: input_format(&a.sequence),
+            mask: mask_policy(&a.sequence),
+            selection: contig_selection(&a.sequence)?,
+            formula: obs_exp_formula(a.statistics.obs_exp_formula),
+            params: ProfileParams { window, step },
+            metrics,
+            output,
+            provenance: None,
+            track_line: a.track_line,
+            threads: a.threads,
+        };
+        if !a.no_header {
+            cfg.provenance = Some(cfg.describe());
+        }
+        Ok(cfg)
+    }
+
+    /// Tool version and every parameter that affects results.
+    pub fn describe(&self) -> String {
+        let names: Vec<&str> = self.metrics.iter().map(|m| m.cli_name()).collect();
+        let mut s = format!(
+            "cpgisle {} profile window={} step={} metrics={}",
+            env!("CARGO_PKG_VERSION"),
+            self.params.window,
+            self.params.step,
+            names.join(",")
+        );
+        describe_inputs(&mut s, self.formula, self.mask, &self.inputs);
+        describe_selection(&mut s, &self.selection);
+        s
+    }
+
+    /// The `track` line of a metric's bedGraph.
+    pub fn track_line(&self, metric: Metric) -> String {
+        let what = match metric {
+            Metric::Gc => "GC fraction",
+            Metric::ObsExp => "CpG obs/exp",
+            Metric::CpgDensity => "CpGs per bp",
+            Metric::CpgCount => "CpG count",
+        };
+        let ProfileParams { window, step } = self.params;
+        let geometry = if step == window {
+            format!("{window}-bp windows")
+        } else {
+            format!("{window}-bp windows, step {step}")
+        };
+        format!(
+            "track type=bedGraph name=\"cpgisle_{}\" description=\"{what}, {geometry} (cpgisle profile)\"",
+            metric.column()
+        )
     }
 }
 
@@ -573,16 +724,6 @@ fn contig_selection(s: &SequenceOpts) -> Result<ContigSelection, UsageError> {
     })
 }
 
-/// Options planned for later milestones are reported, not silently ignored.
-fn check_implemented(s: &SequenceOpts) -> Result<(), UsageError> {
-    if s.input_format == cli::InputFormat::TwoBit {
-        return Err(UsageError::unsupported(
-            "--input-format 2bit is not implemented yet (planned for M5)",
-        ));
-    }
-    Ok(())
-}
-
 /// Merging, flank and cluster options. `--merge-refilter` needs the
 /// detector's filters, so only `detect` (`has_detector`) accepts it.
 fn pipeline_options(
@@ -640,11 +781,9 @@ fn output_config(
         cli::OutputFormat::Bed => OutputFormat::Bed,
         cli::OutputFormat::Ucsc => OutputFormat::Ucsc,
         cli::OutputFormat::Tsv => OutputFormat::Tsv,
-        cli::OutputFormat::Gff3 | cli::OutputFormat::Json | cli::OutputFormat::Ndjson => {
-            return Err(UsageError::unsupported(
-                "-f gff3/json/ndjson is not implemented yet (planned for M5)",
-            ));
-        }
+        cli::OutputFormat::Gff3 => OutputFormat::Gff3,
+        cli::OutputFormat::Json => OutputFormat::Json,
+        cli::OutputFormat::Ndjson => OutputFormat::Ndjson,
     };
     if format != OutputFormat::Bed && (o.bed_extra || o.track_line) {
         return Err(UsageError::conflict(
@@ -664,7 +803,7 @@ fn output_config(
     .collect();
     if format == OutputFormat::Ucsc && kinds.len() > 1 {
         return Err(UsageError::conflict(
-            "-f ucsc writes islands only; use -f bed or -f tsv with --shores, --shelves, \
+            "-f ucsc writes islands only; use another format with --shores, --shelves, \
              --open-sea or --cluster-gap",
         ));
     }
@@ -673,7 +812,7 @@ fn output_config(
             return Err(UsageError::invalid("--prefix must not be empty"));
         }
         Some(prefix) => OutputTarget::Prefix(prefix.clone()),
-        None => OutputTarget::Single(output_path(o.output.as_ref())?),
+        None => OutputTarget::Single(output_path(o.output.as_ref())),
     };
     Ok(OutputConfig {
         format,
@@ -688,19 +827,9 @@ fn output_config(
     })
 }
 
-/// `-o`: `-` is stdout; bgzip output comes in M5.
-fn output_path(path: Option<&PathBuf>) -> Result<Option<PathBuf>, UsageError> {
-    let output = path.filter(|p| p.as_os_str() != "-").cloned();
-    if output
-        .as_deref()
-        .and_then(Path::extension)
-        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
-    {
-        return Err(UsageError::unsupported(
-            "bgzip output (.gz) is not implemented yet (planned for M5)",
-        ));
-    }
-    Ok(output)
+/// `-o`: `-` is stdout.
+fn output_path(path: Option<&PathBuf>) -> Option<PathBuf> {
+    path.filter(|p| p.as_os_str() != "-").cloned()
 }
 
 fn check_stdin(inputs: &[PathBuf]) -> Result<(), UsageError> {
@@ -849,14 +978,6 @@ mod tests {
 
     #[test]
     fn later_milestones_are_reported() {
-        for args in [
-            &["-f", "gff3"][..],
-            &["-o", "x.bed.gz"],
-            &["--input-format", "2bit"],
-        ] {
-            let e = cfg(args).unwrap_err();
-            assert!(e.msg.contains("not implemented yet"), "{args:?}: {}", e.msg);
-        }
         let e = cfg_for("hmm", &[]).unwrap_err();
         assert!(e.msg.contains("not implemented yet"), "hmm: {}", e.msg);
     }

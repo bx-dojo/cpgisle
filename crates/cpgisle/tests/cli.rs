@@ -241,8 +241,8 @@ fn custom_thresholds_change_results() {
 fn usage_errors_exit_2() {
     for args in [
         &["ucsc", "--window", "300"][..],
-        &["ucsc", "-f", "gff3"],
         &["ucsc", "-f", "ucsc", "--shores"],
+        &["ucsc", "-f", "gff3", "--track-line"],
         &["ucsc", "--shores", "--shore-width", "0"],
         &["ucsc", "-f", "tsv", "--bed-extra"],
         &["ucsc", "--min-gc", "2"],
@@ -905,4 +905,420 @@ fn annotate_errors() {
         &["--genome", multi, "--merge-gap", "1", "--merge-refilter"],
     )
     .code(2);
+}
+
+// --- M5: input formats ----------------------------------------------------
+
+/// The `genome.*` fixtures: one sequence set in every input format.
+const GENOME_FORMATS: [&str; 7] = [
+    "genome.fa",
+    "genome.fa.gz",
+    "genome.2bit",
+    "genome.fa.bz2",
+    "genome.fa.xz",
+    "genome.fa.zst",
+    "-",
+];
+
+/// Run `cpgisle args…`, feeding `genome.fa` on stdin; return (success,
+/// stdout, stderr).
+fn run_genome(args: &[String]) -> (bool, String, String) {
+    let out = cpgisle()
+        .args(args)
+        .write_stdin(fs::read(fixture("genome.fa")).unwrap())
+        .output()
+        .unwrap();
+    (
+        out.status.success(),
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+fn genome_input(name: &str) -> String {
+    if name == "-" {
+        "-".to_owned()
+    } else {
+        fixture(name).to_str().unwrap().to_owned()
+    }
+}
+
+#[test]
+fn every_input_format_gives_identical_output() {
+    let runs: [&[&str]; 7] = [
+        &["detect", "ucsc"],
+        &["detect", "ucsc", "--mask", "soft"],
+        &["detect", "takai-jones", "--min-length", "300"],
+        &["detect", "cpgcluster", "--stats-scope", "genome"],
+        &["stats"],
+        &["profile", "--window", "150", "--step", "50"],
+        &[
+            "profile", "-f", "bedgraph", "--metric", "obs-exp", "--mask", "soft",
+        ],
+    ];
+    for base in runs {
+        let mut reference = None;
+        for format in GENOME_FORMATS {
+            if format == "-" && base.contains(&"genome") {
+                continue; // reads the input twice: not from stdin
+            }
+            for threads in ["1", "8"] {
+                let mut args: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+                args.extend(["--no-header", "-t", threads].map(str::to_owned));
+                if base[0] == "detect" {
+                    args.extend(["-f", "tsv"].map(str::to_owned));
+                    args.extend(ANNOTATION[..7].iter().map(|s| (*s).to_owned()));
+                }
+                args.push(genome_input(format));
+                let (ok, out, err) = run_genome(&args);
+                assert!(ok, "{args:?}: {err}");
+                // `detect` reports the empty contig for every format.
+                assert!(
+                    base[0] != "detect" || err.contains("contig empty is empty"),
+                    "{args:?}: {err}"
+                );
+                match &reference {
+                    None => reference = Some(out),
+                    Some(r) => assert_eq!(&out, r, "{base:?} {format} -t {threads}"),
+                }
+            }
+        }
+        let reference = reference.unwrap();
+        assert!(reference.lines().count() > 3, "{base:?}: {reference}");
+    }
+}
+
+#[test]
+fn soft_mask_applies_to_2bit() {
+    let soft = |input: &str| {
+        let args: Vec<String> = ["detect", "ucsc", "--mask", "soft", "--contigs", "masked"]
+            .iter()
+            .map(|s| (*s).to_owned())
+            .chain([genome_input(input)])
+            .collect();
+        run_genome(&args).1
+    };
+    let (fa, tb) = (soft("genome.fa"), soft("genome.2bit"));
+    assert_eq!(fa, tb);
+    // The lowercase island at [1200, 1800) is gone; the one at [2300, 2700) stays.
+    assert_eq!(fa.lines().count(), 1, "{fa}");
+    let unmasked = detect(&["genome.2bit"], &["--contigs", "masked"]);
+    assert_eq!(unmasked.lines().count(), 2, "{unmasked}");
+}
+
+#[test]
+fn indexed_selection_and_warnings_match_sequential() {
+    for args in [
+        &["--contigs", "g3,nope,g1"][..],
+        &["--exclude-regex", "^g", "--min-contig-length", "1"],
+    ] {
+        let mut outputs = Vec::new();
+        for format in ["genome.fa", "genome.2bit", "genome.fa.xz"] {
+            let mut a: Vec<String> = ["detect", "ucsc", "-v"].map(str::to_owned).to_vec();
+            a.extend(args.iter().map(|s| (*s).to_owned()));
+            a.push(genome_input(format));
+            let (ok, out, err) = run_genome(&a);
+            assert!(ok, "{a:?}: {err}");
+            let notes: Vec<&str> = err
+                .lines()
+                .filter(|l| l.contains("not found") || l.contains("skipped"))
+                .collect();
+            outputs.push((out, notes.join("\n")));
+        }
+        assert!(
+            outputs.windows(2).all(|w| w[0] == w[1]),
+            "{args:?}: {outputs:?}"
+        );
+    }
+}
+
+#[test]
+fn mixed_indexed_and_sequential_inputs() {
+    // A 2bit file followed by plain FASTA (read sequentially) gives the same
+    // output, IDs included, as two plain FASTA files.
+    let mixed = detect(&["genome.2bit", "multi.fa"], &["-f", "tsv", "--no-header"]);
+    let plain = cpgisle()
+        .args(["detect", "ucsc", "-f", "tsv", "--no-header", "-"])
+        .arg(fixture("multi.fa"))
+        .write_stdin(fs::read(fixture("genome.fa")).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(mixed, String::from_utf8(plain.stdout).unwrap());
+    assert!(mixed.contains("chrD\t"), "{mixed}");
+}
+
+#[test]
+fn duplicate_names_across_indexed_inputs_exit_1() {
+    cpgisle()
+        .args(["detect", "ucsc"])
+        .arg(fixture("genome.fa"))
+        .arg(fixture("genome.2bit"))
+        .assert()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains("duplicate contig name 'g1'"));
+}
+
+#[test]
+fn stale_fai_index_exits_1() {
+    let dir = tempfile::tempdir().unwrap();
+    let fa = dir.path().join("g.fa");
+    // One base added to g2 after indexing.
+    let text = fs::read_to_string(fixture("genome.fa")).unwrap();
+    let edited = text.replacen(">g2\n", ">g2\nA", 1);
+    fs::write(&fa, edited).unwrap();
+    fs::copy(fixture("genome.fa.fai"), dir.path().join("g.fa.fai")).unwrap();
+    cpgisle()
+        .args(["detect", "ucsc"])
+        .arg(&fa)
+        .assert()
+        .code(1)
+        .stderr(
+            predicate::str::contains("does not match the index")
+                .and(predicate::str::contains("rebuild the index")),
+        );
+}
+
+#[test]
+fn twobit_errors() {
+    cpgisle()
+        .args(["detect", "ucsc", "--input-format", "2bit"])
+        .arg(fixture("genome.fa"))
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("not a 2bit file"));
+    cpgisle()
+        .args(["detect", "ucsc", "-"])
+        .write_stdin(fs::read(fixture("genome.2bit")).unwrap())
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("standard input is not supported"));
+}
+
+// --- M5: output formats ---------------------------------------------------
+
+#[test]
+fn gff3_json_ndjson_agree_with_bed() {
+    let args = |format: &'static str| {
+        let mut a = vec!["-f", format];
+        a.extend(&ANNOTATION[..9]);
+        a
+    };
+    let bed = detect(&["multi.fa"], &args("bed"));
+    let rows: Vec<Vec<&str>> = bed.lines().map(|l| l.split('\t').collect()).collect();
+    assert!(rows.len() > 10, "{bed}");
+
+    let gff = detect(&["multi.fa"], &args("gff3"));
+    assert!(gff.starts_with("##gff-version 3\n# cpgisle "), "{gff}");
+    let features: Vec<&str> = gff.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(features.len(), rows.len());
+    for (g, b) in features.iter().zip(&rows) {
+        let g: Vec<&str> = g.split('\t').collect();
+        let start: u64 = g[3].parse().unwrap();
+        assert_eq!(
+            (
+                g[0],
+                (start - 1).to_string(),
+                g[4],
+                g[8].split(';').next().unwrap()
+            ),
+            (b[0], b[1].to_owned(), b[2], format!("ID={}", b[3]).as_str())
+        );
+    }
+
+    let ndjson = detect(&["multi.fa"], &args("ndjson"));
+    let json = detect(&["multi.fa"], &args("json"));
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let from_doc = doc["features"].as_array().unwrap();
+    assert!(
+        doc["tool"]["provenance"]
+            .as_str()
+            .unwrap()
+            .contains("detect ucsc")
+    );
+    assert_eq!(from_doc.len(), rows.len());
+    for ((line, obj), b) in ndjson.lines().zip(from_doc).zip(&rows) {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(&v, obj);
+        assert_eq!(v["chrom"], b[0]);
+        assert_eq!(v["start"].as_u64().unwrap().to_string(), b[1]);
+        assert_eq!(v["id"], b[3]);
+    }
+    for format in ["gff3", "json", "ndjson"] {
+        let one = detect(&["multi.fa"], &[&args(format)[..], &["-t", "1"]].concat());
+        let eight = detect(&["multi.fa"], &[&args(format)[..], &["-t", "8"]].concat());
+        assert_eq!(one, eight, "{format} across threads");
+    }
+}
+
+/// Decompress BGZF and check its block structure: every block has the `BC`
+/// extra field with the right size, and the stream ends with the EOF block.
+fn read_bgzf(bytes: &[u8]) -> String {
+    const EOF: [u8; 28] = [
+        0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+    ];
+    let mut pos = 0;
+    let mut blocks = 0;
+    while pos < bytes.len() {
+        let b = &bytes[pos..];
+        assert_eq!(
+            &b[..4],
+            &[0x1f, 0x8b, 8, 4],
+            "block {blocks}: gzip header with FEXTRA"
+        );
+        assert_eq!(
+            &b[12..16],
+            &[b'B', b'C', 2, 0],
+            "block {blocks}: BC subfield"
+        );
+        let size = usize::from(u16::from_le_bytes([b[16], b[17]])) + 1;
+        pos += size;
+        blocks += 1;
+    }
+    assert_eq!(pos, bytes.len());
+    assert!(bytes.ends_with(&EOF), "EOF block");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut noodles_bgzf::io::Reader::new(bytes), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn gz_output_is_bgzip() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = detect(&["multi.fa"], &["-f", "tsv", "--shores"]);
+    for name in ["out.tsv.gz", "out.tsv.bgz"] {
+        let path = dir.path().join(name);
+        cpgisle()
+            .args(["detect", "ucsc", "-f", "tsv", "--shores", "-o"])
+            .arg(&path)
+            .arg(fixture("multi.fa"))
+            .assert()
+            .success()
+            .stdout("");
+        assert_eq!(read_bgzf(&fs::read(&path).unwrap()), plain, "{name}");
+    }
+    // stats too
+    let path = dir.path().join("stats.tsv.gz");
+    cpgisle()
+        .args(["stats", "-o"])
+        .arg(&path)
+        .arg(fixture("multi.fa"))
+        .assert()
+        .success();
+    let multi = fixture("multi.fa");
+    assert_eq!(
+        read_bgzf(&fs::read(&path).unwrap()),
+        stats(&[multi.to_str().unwrap()])
+    );
+}
+
+// --- M5: profile ------------------------------------------------------------
+
+fn profile(args: &[&str]) -> String {
+    let out = cpgisle()
+        .arg("profile")
+        .args(args)
+        .arg(fixture("genome.fa"))
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "profile {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn profile_bedgraph_agrees_with_tsv() {
+    let geometry = ["--window", "120", "--step", "40"];
+    let tsv = profile(&[&geometry[..], &["--no-header", "--metric", "gc,cpg-count"]].concat());
+    let rows: Vec<Vec<&str>> = tsv
+        .lines()
+        .skip(1)
+        .map(|l| l.split('\t').collect())
+        .collect();
+    assert!(
+        tsv.starts_with("#chrom\tstart\tend\tgc\tcpg_count\n"),
+        "{tsv}"
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let prefix = dir.path().join("p");
+    cpgisle()
+        .args([
+            "profile",
+            "-f",
+            "bedgraph",
+            "--metric",
+            "gc,cpg-count",
+            "--prefix",
+        ])
+        .arg(&prefix)
+        .args(geometry)
+        .arg(fixture("genome.fa"))
+        .assert()
+        .success()
+        .stdout("");
+    for (col, metric) in [(3, "gc"), (4, "cpg-count")] {
+        let bg = fs::read_to_string(dir.path().join(format!("p.{metric}.bedgraph"))).unwrap();
+        // Same as a single-metric run to stdout.
+        assert_eq!(
+            bg,
+            profile(&[&geometry[..], &["-f", "bedgraph", "--metric", metric]].concat())
+        );
+        // Expand the merged tiles back to one value per window: window
+        // [s, s + 120) owns the tile [s + 40, s + 80).
+        let mut expanded: Vec<(String, u64, String)> = Vec::new();
+        for line in bg.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            let (s, e): (u64, u64) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+            assert_eq!((e - s) % 40, 0, "{line}");
+            for t in (s..e).step_by(40) {
+                expanded.push((f[0].to_owned(), t - 40, f[3].to_owned()));
+            }
+        }
+        let want: Vec<(String, u64, String)> = rows
+            .iter()
+            .filter(|r| r[col] != ".")
+            .map(|r| (r[0].to_owned(), r[1].parse().unwrap(), r[col].to_owned()))
+            .collect();
+        assert_eq!(expanded, want, "{metric}");
+    }
+    // The N run in `masked` ([400, 500)) leaves windows without a GC value
+    // but with a CpG count.
+    assert!(
+        rows.iter()
+            .any(|r| r[0] == "masked" && r[3] == "." && r[4] != ".")
+    );
+}
+
+#[test]
+fn profile_usage_errors() {
+    for (args, msg) in [
+        (&["--window", "0"][..], "--window must be between 1"),
+        (
+            &["--step", "300"],
+            "--step must be between 1 and the window length 200",
+        ),
+        (&["--step", "0"], "--step must be between 1"),
+        (
+            &["-f", "bedgraph"],
+            "bedGraph holds one metric (4 requested)",
+        ),
+        (&["--prefix", "x"], "--prefix applies to -f bedgraph"),
+        (
+            &["--track-line"],
+            "--track-line only applies to -f bedgraph",
+        ),
+        (&["--metric", "gc,nope"], "invalid value 'nope'"),
+    ] {
+        cpgisle()
+            .arg("profile")
+            .args(args)
+            .arg(fixture("genome.fa"))
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(msg));
+    }
 }

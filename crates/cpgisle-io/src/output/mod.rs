@@ -5,11 +5,16 @@
 
 pub mod bed;
 mod fmt;
+pub mod gff3;
+pub mod json;
+pub mod profile;
 pub mod stats;
 pub mod tsv;
 pub mod ucsc;
 
 use std::io::{self, Write};
+
+use noodles_bgzf as bgzf;
 
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels};
 
@@ -22,6 +27,12 @@ pub enum OutputFormat {
     Ucsc,
     /// Tab-separated, all fields, with header.
     Tsv,
+    /// GFF3.
+    Gff3,
+    /// One JSON document.
+    Json,
+    /// One JSON object per line.
+    Ndjson,
 }
 
 impl OutputFormat {
@@ -31,6 +42,9 @@ impl OutputFormat {
             Self::Bed => "bed",
             Self::Ucsc => "txt",
             Self::Tsv => "tsv",
+            Self::Gff3 => "gff3",
+            Self::Json => "json",
+            Self::Ndjson => "ndjson",
         }
     }
 }
@@ -95,6 +109,50 @@ pub fn new_writer<'a, W: Write + 'a>(
         OutputFormat::Bed => Box::new(bed::BedWriter::new(out, opts)),
         OutputFormat::Ucsc => Box::new(ucsc::UcscWriter::new(out)),
         OutputFormat::Tsv => Box::new(tsv::TsvWriter::new(out, opts)),
+        OutputFormat::Gff3 => Box::new(gff3::Gff3Writer::new(out, opts)),
+        OutputFormat::Json => Box::new(json::JsonWriter::json(out, opts)),
+        OutputFormat::Ndjson => Box::new(json::JsonWriter::ndjson(out, opts)),
+    }
+}
+
+/// True if output to `path` is bgzip-compressed: the name ends in `.gz` or
+/// `.bgz` (DESIGN §10).
+pub fn is_bgzip_path(path: &std::path::Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("gz") || e.eq_ignore_ascii_case("bgz"))
+}
+
+/// BGZF (bgzip) compression of a byte stream, so the output can be indexed
+/// with tabix. `flush` finishes the stream (last block and the EOF marker)
+/// and reports its errors; writers flush exactly once, at the end.
+pub struct BgzfOutput<W: Write> {
+    inner: Option<bgzf::io::Writer<W>>,
+}
+
+impl<W: Write> BgzfOutput<W> {
+    /// Compress into `out`.
+    pub fn new(out: W) -> Self {
+        Self {
+            inner: Some(bgzf::io::Writer::new(out)),
+        }
+    }
+}
+
+impl<W: Write> Write for BgzfOutput<W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match &mut self.inner {
+            Some(w) => w.write(buf),
+            None => Err(io::Error::other(
+                "write after the bgzip stream was finished",
+            )),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self.inner.take() {
+            Some(w) => w.finish()?.flush(),
+            None => Ok(()),
+        }
     }
 }
 

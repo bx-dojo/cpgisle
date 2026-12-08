@@ -299,9 +299,17 @@ reader thread ──(bounded channel, cap = 1)──▶ rayon workers (par_bridg
   measure in M2; consider `--decompress-threads` with bgzip later).
 
 ### 8.2 Random-access input (FASTA + .fai, bgzip + .fai/.gzi, 2bit)
-- Contig list known up front → schedule **largest first** (LPT) with
-  `par_iter` over contigs; each worker loads its own contig. Collector still
-  reorders by input order.
+- Used when **every** input supports random access (`feed.rs`); otherwise all
+  inputs are read by the sequential reader thread of §8.1, which reads only
+  the selected contigs of indexed inputs.
+- Contig list known up front → contigs are admitted (names, duplicates,
+  selection) exactly as in §8.1, then scheduled **largest first** (LPT): the
+  workers take the next contig from an atomic counter (`rayon` `broadcast`)
+  and load it themselves (one file handle per read). Resident sequences ≤
+  `threads`. The collector still reorders by input order, so output is
+  byte-identical to sequential reading.
+- If admission fails (duplicate name), nothing is processed: the error is the
+  only event.
 
 ### 8.3 Genome-stats pre-pass
 Only when `detector.needs_genome_stats()`, i.e. `cpgcluster --stats-scope genome`
@@ -332,15 +340,18 @@ sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
 | Format | Detection | Access | Crate (candidate) | Milestone |
 |---|---|---|---|---|
 | FASTA (plain) | first byte `>` | sequential | `needletail` | M1 |
-| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features) | M1 (gz), M5 (rest) |
+| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features `flate2`, `bzip2`, `xz2`, `zstd`) | M1 (gz), M5 (rest) |
 | stdin `-` | sniffed | sequential | `needletail` | M1 |
-| FASTA + `.fai` | index present | random | `noodles-fasta` | M5 |
-| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | `noodles-fasta`, `noodles-bgzf` | M5 |
-| 2bit | magic `0x1A412743` | random | `twobit` **[VERIFY crate quality]** | M5 |
+| FASTA + `.fai` | index present | random | own `.fai` reader | M5 |
+| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | own `.fai` reader on `noodles-bgzf` | M5 |
+| 2bit | magic `0x1A412743` | random | own reader (versions 0 and 1) | M5 |
 | GenBank / EMBL | `LOCUS` / `ID` | sequential | `gb-io` | later / optional |
 
 - Format is sniffed from **content (magic bytes)**, not extension; `--input-format`
-  overrides.
+  overrides. Index files are found by name: `<path>.fai`, `<path>.gzi`
+  (samtools/htslib convention). An index that does not match its FASTA (line
+  lengths, record end) is an error asking to rebuild it, never a silently
+  wrong sequence. 2bit needs a file (not stdin).
 - Multiple input files allowed; contig names must be unique across all inputs
   (error otherwise, `--allow-duplicate-names` renames with suffix — optional).
 - Contig filters: `--contigs chr1,chr2`, `--contigs-file`, `--exclude-regex`,
@@ -350,13 +361,23 @@ sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
 Before adding any crate: check maintenance status, license compatibility
 (MIT/Apache/BSD), and that it builds offline in the target environment.
 
+Decided 2026-12-08 (M5):
+- **2bit**: own reader from the public format description (UCSC FAQ), not the
+  `twobit` crate: that crate supports only version 0 (32-bit offsets, so files
+  over 4 GB fail) and reads one byte per call. Ours handles versions 0 and 1 and
+  either byte order, and decodes N and soft-mask blocks (soft-masked bases
+  become lowercase, so `--mask soft` applies as for FASTA).
+- **noodles** is pinned to the newest releases that support the MSRV (1.85):
+  the latest releases need Rust 1.91. Revisit when the MSRV is raised (M8).
+
 ---
 
 ## 10. Output formats and schemas
 
 Selected with `-f/--format`. Destination `-o/--output <path|->` (default stdout).
-Compression inferred from output extension: `.gz` → bgzip (via `noodles-bgzf`, so
-files are tabix-able). `--prefix P` writes one file per feature kind instead:
+Compression inferred from output extension: `.gz` or `.bgz` → bgzip (via
+`noodles-bgzf`, so files are tabix-able; applies to every subcommand's `-o`;
+`--prefix` files are uncompressed). `--prefix P` writes one file per feature kind instead:
 `P.islands.<ext>`, `P.shores.<ext>`, `P.shelves.<ext>`, `P.opensea.<ext>`,
 `P.clusters.<ext>`, `P.track.bedgraph`.
 
@@ -418,22 +439,50 @@ provenance line `## <provenance>` precedes the header (§10.8).
 `##gff-version 3`, 1-based closed coords, source `cpgisle`.
 - Island type `CpG_island` (Sequence Ontology SO:0000307).
 - Shores/shelves/open sea/cluster: types `CpG_shore`, `CpG_shelf`, `open_sea`,
-  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms.
-  **[OPEN]**
-- Attributes: `ID=…;Parent=…;cpg=…;gc=…;obs_exp=…;p_value=…`.
+  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms
+  (decided 2026-12-08: readable in genome browsers; strict SO validators flag
+  them).
+- Attributes: `ID=…;Parent=…;side=…;members=…;cpg=…;gc=…;obs_exp=…;p_value=…;Note=…`
+  (`Parent` = the parent islands, as the TSV `parents` column; `members` for
+  clusters; statistics only when the sequence is known). Column 6 is the
+  detector score or `.`. A `# <provenance>` comment follows the version line.
+  Seqids outside `[a-zA-Z0-9.:^*$@!+_?-|]` are percent-encoded. With
+  `--prefix`, `Parent` may refer to IDs in the islands file.
 
 ### 10.5 `json` / `ndjson`
-`ndjson`: one object per feature (streaming-friendly). `json`: a single object
-`{ "tool": {...version, command line, parameters...}, "features": [...] }`.
-Field names identical to the TSV header.
+`ndjson`: one object per feature (streaming-friendly), nothing else (no
+provenance line, which would break the format). `json`: a single object
+`{"tool": {"name", "version", "provenance"}, "features": [...]}`, streamed;
+`provenance` is left out with `--no-header`. Field names identical to the TSV
+header; empty fields are `null`, `parents` is an array of IDs, floats keep full
+precision (shortest round-trip representation), unlike the rounded text
+formats.
 
 ### 10.6 `bedgraph`
 For `ScoreTrack`s (HMM posterior) and the `profile` subcommand (sliding-window
-GC / obs/exp / CpG density). Consecutive equal values are run-length merged.
+GC / obs/exp / CpG density). Consecutive equal values (as printed) are
+run-length merged; windows without a value are left out.
+
+### 10.6a `profile` (decisions 2026-12-08)
+- Windows `[s, s + W)` for `s = 0, step, 2·step, …` while the window fits;
+  `1 ≤ step ≤ W`; defaults `W = 200` (GGF's window), `step = W`. Contigs
+  shorter than `W` have no windows.
+- Metrics (`--metric`, default all): `gc` = (C+G)/ACGT, `obs-exp` (per
+  `--obs-exp-formula`, length = ACGT bases; 0 if C·G = 0), `cpg-density` =
+  CpGs per ACGT base, `cpg-count`. CpGs count when both bases are in the
+  window. All but `cpg-count` are undefined when fewer than half of the
+  window's bases are ACGT (`.` in TSV, left out of bedGraph).
+- TSV (default): `## <provenance>`, `#chrom start end <metric columns>`, full
+  window coordinates.
+- bedGraph: one metric, each window's value on its central step-wide tile
+  `[s + (W − step)/2, + step)`, so intervals tile without overlap; several
+  metrics need `--prefix P` (`P.<metric>.bedgraph`). `--track-line` writes
+  `track type=bedGraph …`. Floats 4 decimals, counts none.
 
 ### 10.7 Later
 bigBed / bigWig via the `bigtools` crate **[VERIFY]** (needs chrom sizes — we
-have them).
+have them); GenBank/EMBL input via `gb-io`. Both deferred from M5 (decided
+2026-12-08); BED and bedGraph output convert with `bedToBigBed`/`bedGraphToBigWig`.
 
 ### 10.8 Provenance
 Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
@@ -472,8 +521,11 @@ cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE
                  (no --merge-refilter); -t <N>
 cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table (§10.9)
                  Statistics/Sequence options as `detect`; -o <PATH|->, --no-header, -t <N>
-cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/TSV
-                 --window <BP> --step <BP> --metric <gc,obs-exp,cpg-density,cpg-count>
+cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → TSV/bedGraph (§10.6a)
+                 --window <BP> [200] --step <BP> [= window]
+                 --metric <gc,obs-exp,cpg-density,cpg-count> [all]
+                 -f <tsv|bedgraph> [tsv]  -o <PATH|->  --prefix <P> (bedGraph)
+                 --no-header  --track-line (bedGraph); Statistics/Sequence options; -t <N>
 cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
 ```
 
@@ -603,8 +655,8 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | CLI | `clap` (derive) |
 | Parallelism | `rayon`, `crossbeam-channel` |
 | FASTA parsing | `needletail` |
-| Indexed FASTA, BGZF | `noodles-fasta`, `noodles-bgzf`, `noodles-core` |
-| 2bit | `twobit` |
+| BGZF (bgzip input with `.gzi`, bgzip output) | `noodles-bgzf` (pinned for MSRV 1.85, §9) |
+| Indexed FASTA (`.fai`), 2bit | own readers (§9) |
 | Big files | `bigtools` (M5+) |
 | Stats (neg. binomial, incomplete beta) | `statrs` |
 | Serialization | `serde`, `serde_json`, `toml` |

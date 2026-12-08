@@ -1,0 +1,11 @@
+---
+source: crates/cpgisle-io/src/output/json.rs
+assertion_line: 189
+expression: out
+---
+{"chrom":"chr1","start":0,"end":240,"id":"cgi_000001","kind":"island","side":null,"parents":[],"members":null,"length":240,"cpg":120,"c":120,"g":120,"n":0,"gc_fraction":1.0,"cpg_fraction":1.0,"obs_exp":2.0,"score":2041.0,"p_value":null,"algorithm":"ucsc"}
+{"chrom":"chr1","start":0,"end":1290,"id":"cluster_000001","kind":"cluster","side":null,"parents":["cgi_000001","cgi_000002"],"members":2,"length":1290,"cpg":null,"c":null,"g":null,"n":null,"gc_fraction":null,"cpg_fraction":null,"obs_exp":null,"score":null,"p_value":null,"algorithm":"ucsc"}
+{"chrom":"chr1","start":240,"end":1000,"id":"shore_000001","kind":"shore","side":null,"parents":["cgi_000001","cgi_000002"],"members":null,"length":760,"cpg":null,"c":null,"g":null,"n":null,"gc_fraction":null,"cpg_fraction":null,"obs_exp":null,"score":null,"p_value":null,"algorithm":"ucsc"}
+{"chrom":"chr1","start":1000,"end":1290,"id":"cgi_000002","kind":"island","side":null,"parents":[],"members":null,"length":290,"cpg":115,"c":115,"g":115,"n":0,"gc_fraction":0.7931034482758621,"cpg_fraction":0.7931034482758621,"obs_exp":2.5217391304347827,"score":1500.0,"p_value":3.25e-7,"algorithm":"ucsc"}
+{"chrom":"chr1","start":1290,"end":1400,"id":"shelf_000001","kind":"shelf","side":"south","parents":["cgi_000002"],"members":null,"length":110,"cpg":null,"c":null,"g":null,"n":null,"gc_fraction":null,"cpg_fraction":null,"obs_exp":null,"score":null,"p_value":null,"algorithm":"ucsc"}
+{"chrom":"chr2","start":5,"end":300,"id":"cgi_000003","kind":"island","side":null,"parents":[],"members":null,"length":295,"cpg":117,"c":117,"g":118,"n":0,"gc_fraction":0.7966101694915254,"cpg_fraction":0.7932203389830509,"obs_exp":2.5,"score":17.0,"p_value":null,"algorithm":"ucsc"}

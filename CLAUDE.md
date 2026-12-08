@@ -54,6 +54,7 @@ scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, o
 scripts/validate_cpgcluster.sh [CHROM...]    # M3: cpgcluster vs CpGcluster.pl (perl, git)
 EMBOSS_BIN=… scripts/validate_window.sh [CHROM]  # M3: ggf/takai-jones vs EMBOSS, marceelrf/cpg
 scripts/validate_flanks.sh                   # M4: annotate flanks vs the bedtools recipe (hg38)
+scripts/validate_formats.sh                  # M5: FASTA/bgzip/2bit identical, tabix, profile vs Python (hg38)
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 ```
 
