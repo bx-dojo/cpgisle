@@ -30,7 +30,9 @@ use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
 use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
 use cpgisle_io::input::bed::{IslandBed, read_chrom_sizes, read_islands};
 use cpgisle_io::output::stats::StatsWriter;
-use cpgisle_io::output::{FeatureWriter, SplitWriter, kind_file_part, new_writer};
+use cpgisle_io::output::{
+    BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
+};
 use crossbeam_channel::Receiver;
 use indicatif::ProgressBar;
 use tracing::{debug, info, warn};
@@ -381,11 +383,19 @@ fn worker_pool(threads: usize) -> anyhow::Result<rayon::ThreadPool> {
     Ok(pool)
 }
 
+/// Standard output, or a file; bgzip-compressed if the name ends in `.gz`
+/// or `.bgz`.
 fn open_output(path: Option<&PathBuf>) -> anyhow::Result<Box<dyn Write>> {
     Ok(match path {
         None => Box::new(io::stdout().lock()),
         Some(path) => {
-            Box::new(File::create(path).with_context(|| format!("creating {}", path.display()))?)
+            let file =
+                File::create(path).with_context(|| format!("creating {}", path.display()))?;
+            if is_bgzip_path(path) {
+                Box::new(BgzfOutput::new(file))
+            } else {
+                Box::new(file)
+            }
         }
     })
 }

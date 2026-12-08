@@ -241,8 +241,8 @@ fn custom_thresholds_change_results() {
 fn usage_errors_exit_2() {
     for args in [
         &["ucsc", "--window", "300"][..],
-        &["ucsc", "-f", "gff3"],
         &["ucsc", "-f", "ucsc", "--shores"],
+        &["ucsc", "-f", "gff3", "--track-line"],
         &["ucsc", "--shores", "--shore-width", "0"],
         &["ucsc", "-f", "tsv", "--bed-extra"],
         &["ucsc", "--min-gc", "2"],
@@ -1089,4 +1089,122 @@ fn twobit_errors() {
         .assert()
         .code(1)
         .stderr(predicate::str::contains("standard input is not supported"));
+}
+
+// --- M5: output formats ---------------------------------------------------
+
+#[test]
+fn gff3_json_ndjson_agree_with_bed() {
+    let args = |format: &'static str| {
+        let mut a = vec!["-f", format];
+        a.extend(&ANNOTATION[..9]);
+        a
+    };
+    let bed = detect(&["multi.fa"], &args("bed"));
+    let rows: Vec<Vec<&str>> = bed.lines().map(|l| l.split('\t').collect()).collect();
+    assert!(rows.len() > 10, "{bed}");
+
+    let gff = detect(&["multi.fa"], &args("gff3"));
+    assert!(gff.starts_with("##gff-version 3\n# cpgisle "), "{gff}");
+    let features: Vec<&str> = gff.lines().filter(|l| !l.starts_with('#')).collect();
+    assert_eq!(features.len(), rows.len());
+    for (g, b) in features.iter().zip(&rows) {
+        let g: Vec<&str> = g.split('\t').collect();
+        let start: u64 = g[3].parse().unwrap();
+        assert_eq!(
+            (
+                g[0],
+                (start - 1).to_string(),
+                g[4],
+                g[8].split(';').next().unwrap()
+            ),
+            (b[0], b[1].to_owned(), b[2], format!("ID={}", b[3]).as_str())
+        );
+    }
+
+    let ndjson = detect(&["multi.fa"], &args("ndjson"));
+    let json = detect(&["multi.fa"], &args("json"));
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    let from_doc = doc["features"].as_array().unwrap();
+    assert!(
+        doc["tool"]["provenance"]
+            .as_str()
+            .unwrap()
+            .contains("detect ucsc")
+    );
+    assert_eq!(from_doc.len(), rows.len());
+    for ((line, obj), b) in ndjson.lines().zip(from_doc).zip(&rows) {
+        let v: serde_json::Value = serde_json::from_str(line).unwrap();
+        assert_eq!(&v, obj);
+        assert_eq!(v["chrom"], b[0]);
+        assert_eq!(v["start"].as_u64().unwrap().to_string(), b[1]);
+        assert_eq!(v["id"], b[3]);
+    }
+    for format in ["gff3", "json", "ndjson"] {
+        let one = detect(&["multi.fa"], &[&args(format)[..], &["-t", "1"]].concat());
+        let eight = detect(&["multi.fa"], &[&args(format)[..], &["-t", "8"]].concat());
+        assert_eq!(one, eight, "{format} across threads");
+    }
+}
+
+/// Decompress BGZF and check its block structure: every block has the `BC`
+/// extra field with the right size, and the stream ends with the EOF block.
+fn read_bgzf(bytes: &[u8]) -> String {
+    const EOF: [u8; 28] = [
+        0x1f, 0x8b, 8, 4, 0, 0, 0, 0, 0, 0xff, 6, 0, 0x42, 0x43, 2, 0, 0x1b, 0, 3, 0, 0, 0, 0, 0,
+        0, 0, 0, 0,
+    ];
+    let mut pos = 0;
+    let mut blocks = 0;
+    while pos < bytes.len() {
+        let b = &bytes[pos..];
+        assert_eq!(
+            &b[..4],
+            &[0x1f, 0x8b, 8, 4],
+            "block {blocks}: gzip header with FEXTRA"
+        );
+        assert_eq!(
+            &b[12..16],
+            &[b'B', b'C', 2, 0],
+            "block {blocks}: BC subfield"
+        );
+        let size = usize::from(u16::from_le_bytes([b[16], b[17]])) + 1;
+        pos += size;
+        blocks += 1;
+    }
+    assert_eq!(pos, bytes.len());
+    assert!(bytes.ends_with(&EOF), "EOF block");
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut noodles_bgzf::io::Reader::new(bytes), &mut text).unwrap();
+    text
+}
+
+#[test]
+fn gz_output_is_bgzip() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = detect(&["multi.fa"], &["-f", "tsv", "--shores"]);
+    for name in ["out.tsv.gz", "out.tsv.bgz"] {
+        let path = dir.path().join(name);
+        cpgisle()
+            .args(["detect", "ucsc", "-f", "tsv", "--shores", "-o"])
+            .arg(&path)
+            .arg(fixture("multi.fa"))
+            .assert()
+            .success()
+            .stdout("");
+        assert_eq!(read_bgzf(&fs::read(&path).unwrap()), plain, "{name}");
+    }
+    // stats too
+    let path = dir.path().join("stats.tsv.gz");
+    cpgisle()
+        .args(["stats", "-o"])
+        .arg(&path)
+        .arg(fixture("multi.fa"))
+        .assert()
+        .success();
+    let multi = fixture("multi.fa");
+    assert_eq!(
+        read_bgzf(&fs::read(&path).unwrap()),
+        stats(&[multi.to_str().unwrap()])
+    );
 }

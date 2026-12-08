@@ -435,7 +435,7 @@ impl StatsConfig {
             mask: mask_policy(&a.sequence),
             selection: contig_selection(&a.sequence)?,
             formula: obs_exp_formula(a.statistics.obs_exp_formula),
-            output: output_path(a.output.as_ref())?,
+            output: output_path(a.output.as_ref()),
             provenance: None,
             threads: a.threads,
         };
@@ -628,11 +628,9 @@ fn output_config(
         cli::OutputFormat::Bed => OutputFormat::Bed,
         cli::OutputFormat::Ucsc => OutputFormat::Ucsc,
         cli::OutputFormat::Tsv => OutputFormat::Tsv,
-        cli::OutputFormat::Gff3 | cli::OutputFormat::Json | cli::OutputFormat::Ndjson => {
-            return Err(UsageError::unsupported(
-                "-f gff3/json/ndjson is not implemented yet (planned for M5)",
-            ));
-        }
+        cli::OutputFormat::Gff3 => OutputFormat::Gff3,
+        cli::OutputFormat::Json => OutputFormat::Json,
+        cli::OutputFormat::Ndjson => OutputFormat::Ndjson,
     };
     if format != OutputFormat::Bed && (o.bed_extra || o.track_line) {
         return Err(UsageError::conflict(
@@ -652,7 +650,7 @@ fn output_config(
     .collect();
     if format == OutputFormat::Ucsc && kinds.len() > 1 {
         return Err(UsageError::conflict(
-            "-f ucsc writes islands only; use -f bed or -f tsv with --shores, --shelves, \
+            "-f ucsc writes islands only; use another format with --shores, --shelves, \
              --open-sea or --cluster-gap",
         ));
     }
@@ -661,7 +659,7 @@ fn output_config(
             return Err(UsageError::invalid("--prefix must not be empty"));
         }
         Some(prefix) => OutputTarget::Prefix(prefix.clone()),
-        None => OutputTarget::Single(output_path(o.output.as_ref())?),
+        None => OutputTarget::Single(output_path(o.output.as_ref())),
     };
     Ok(OutputConfig {
         format,
@@ -676,19 +674,9 @@ fn output_config(
     })
 }
 
-/// `-o`: `-` is stdout; bgzip output comes in M5.
-fn output_path(path: Option<&PathBuf>) -> Result<Option<PathBuf>, UsageError> {
-    let output = path.filter(|p| p.as_os_str() != "-").cloned();
-    if output
-        .as_deref()
-        .and_then(Path::extension)
-        .is_some_and(|e| e.eq_ignore_ascii_case("gz"))
-    {
-        return Err(UsageError::unsupported(
-            "bgzip output (.gz) is not implemented yet (planned for M5)",
-        ));
-    }
-    Ok(output)
+/// `-o`: `-` is stdout.
+fn output_path(path: Option<&PathBuf>) -> Option<PathBuf> {
+    path.filter(|p| p.as_os_str() != "-").cloned()
 }
 
 fn check_stdin(inputs: &[PathBuf]) -> Result<(), UsageError> {
@@ -837,10 +825,6 @@ mod tests {
 
     #[test]
     fn later_milestones_are_reported() {
-        for args in [&["-f", "gff3"][..], &["-o", "x.bed.gz"]] {
-            let e = cfg(args).unwrap_err();
-            assert!(e.msg.contains("not implemented yet"), "{args:?}: {}", e.msg);
-        }
         let e = cfg_for("hmm", &[]).unwrap_err();
         assert!(e.msg.contains("not implemented yet"), "hmm: {}", e.msg);
     }
