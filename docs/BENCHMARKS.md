@@ -75,8 +75,34 @@ workers, sets the pace — workers are mostly idle, waiting for the next contig.
 |---|---|
 | UCSC mode, hg38 uncompressed FASTA, 8 threads: ≤ 60 s | **5.3 s** ✓ |
 | Peak RSS ≈ (threads + 2) × largest contig (≈ 3 GB at 8 threads) | **1.04 GB** ✓ |
-| ≥ 5× speed-up at 8 threads on random-access input (LPT) | n/a until M5 (random-access readers); sequential input is reader-bound at 2.7× |
+| ≥ 5× speed-up at 8 threads on random-access input (LPT) | **7.5×** (M5, see below) ✓; sequential input is reader-bound at 2.7× |
 
 Revised targets (DESIGN §14): keep ≤ 60 s as the hard limit; add "sequential
 input: wall time within 15% of reader-only time at ≥ 4 threads" (met: 5.29 vs
 4.82 s, 16.92 vs 16.39 s).
+
+## M5 — 2026-12-08: random-access input (LPT)
+
+Same machine and build as M2. Command:
+`cpgisle detect ucsc --mask soft -q -t T hg38.fa -o out.bed`, where `hg38.fa`
+has a samtools `.fai`. Single runs (`/usr/bin/time`, from
+`scripts/validate_formats.sh`). Outputs are byte-identical at every thread
+count.
+
+| threads | wall time (s) | speed-up | peak RSS (MB) |
+|---:|---:|---:|---:|
+| 1 | 17.92 | 1.0× | 247 |
+| 2 | 8.96 | 2.0× | 482 |
+| 4 | 4.47 | 4.0× | 860 |
+| 8 | 2.38 | 7.5× | 1509 |
+| 16 | 1.77 | 10.1× | 2491 |
+
+With random access there is no reader thread. Each worker reads its own
+contig, and contigs are started largest first, so the M2 reader bound
+(5.3 s at 8 threads) is gone. At 16 threads, chr1 (~1.4 s alone) sets most of
+the wall time; M6 (intra-contig chunking) removes that floor. Peak RSS stays
+under the (threads + 2) × largest-contig bound.
+
+Other inputs at 8 threads (with `--shores --shelves -f tsv`): bgzip + `.gzi`
+takes 3.96 s, 2bit 2.59 s, stdin 5.40 s, and plain gzip 13.19 s
+(`docs/validation/formats_m5.md`).

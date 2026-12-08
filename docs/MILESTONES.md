@@ -113,15 +113,19 @@ marceelrf `takai`) and explains each difference. Decisions 2026-12-01: CpGcluste
 ---
 
 ## M5 — Format breadth
-- [ ] Inputs: FASTA + `.fai` random access, bgzip + `.fai/.gzi`, 2bit; bz2/xz/zstd compression; multiple input files; duplicate-name detection
-- [ ] LPT scheduling for random-access inputs (DESIGN §8.2)
-- [ ] Outputs: `gff3`, `json`, `ndjson`, `bedgraph`; bgzip output by extension; provenance header; `--track-line`
-- [ ] `profile` subcommand (bedGraph/TSV)
+- [x] Inputs: FASTA + `.fai` random access, bgzip + `.fai/.gzi`, 2bit; bz2/xz/zstd compression; multiple input files; duplicate-name detection
+- [x] LPT scheduling for random-access inputs (DESIGN §8.2)
+- [x] Outputs: `gff3`, `json`, `ndjson`, `bedgraph`; bgzip output by extension; provenance header; `--track-line`
+- [x] `profile` subcommand (bedGraph/TSV)
 - [ ] (opt) bigBed/bigWig via `bigtools` — deferred (decision 2026-12-08, DESIGN §10.7)
 - [ ] (opt) GenBank/EMBL input via `gb-io` — deferred (decision 2026-12-08)
 
 **Acceptance:** round-trip tests (e.g. bgzipped BED readable by tabix-compatible
 reader); same islands from FASTA, bgzip FASTA and 2bit of the same genome.
+**Met 2026-12-08** (`docs/validation/formats_m5.md`): FASTA + `.fai`, stdin,
+gzip, bgzip + `.gzi`, 2bit v0 and v1 of hg38 give byte-identical output; tabix
+indexes and queries the bgzipped BED/GFF3/TSV output; `profile` matches an
+independent Python computation; LPT reaches 7.5× at 8 threads.
 
 ---
 
