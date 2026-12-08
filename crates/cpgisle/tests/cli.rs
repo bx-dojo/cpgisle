@@ -1322,3 +1322,115 @@ fn profile_usage_errors() {
             .stderr(predicate::str::contains(msg));
     }
 }
+
+// --- M6: intra-contig chunking ---------------------------------------------
+
+/// Runs whose output must not depend on `--chunk-size` (invariant 6).
+const CHUNKED_RUNS: [&[&str]; 9] = [
+    &["detect", "ucsc"],
+    &[
+        "detect",
+        "ucsc",
+        "--segment-mode",
+        "reset",
+        "--mask",
+        "soft",
+    ],
+    &["detect", "ggf"],
+    &["detect", "ggf", "--reevaluate", "--window", "50"],
+    &["detect", "takai-jones", "--min-length", "300"],
+    &[
+        "detect",
+        "takai-jones",
+        "--window",
+        "40",
+        "--min-cpg",
+        "3",
+        "--join-gap",
+        "0",
+    ],
+    &["detect", "cpgcluster"],
+    &["detect", "cpgcluster", "--stats-scope", "genome"],
+    &["profile", "--window", "150", "--step", "50"],
+];
+
+/// `path` plus a `.fai` next to it (records wrapped at 60 bases), so it is
+/// read with random access.
+fn indexed_copy(dir: &std::path::Path, path: &std::path::Path) -> PathBuf {
+    let text = fs::read_to_string(path).unwrap();
+    let fa = dir.join("indexed.fa");
+    fs::write(&fa, &text).unwrap();
+    let mut fai = String::new();
+    let mut offset = 0usize;
+    let mut record: Option<(String, usize, usize)> = None; // name, len, first base
+    for line in text.split_inclusive('\n') {
+        if let Some(header) = line.strip_prefix('>') {
+            if let Some((name, len, at)) = record.take() {
+                writeln!(fai, "{name}\t{len}\t{at}\t60\t61").unwrap();
+            }
+            let name = header.split_whitespace().next().unwrap().to_owned();
+            record = Some((name, 0, offset + line.len()));
+        } else if let Some(r) = record.as_mut() {
+            r.1 += line.trim_end().len();
+        }
+        offset += line.len();
+    }
+    let (name, len, at) = record.unwrap();
+    writeln!(fai, "{name}\t{len}\t{at}\t60\t61").unwrap();
+    fs::write(dir.join("indexed.fa.fai"), fai).unwrap();
+    fa
+}
+
+#[test]
+fn output_is_identical_across_chunk_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let genome_like = genome_like_fasta();
+    let inputs: Vec<String> = ["genome.fa", "genome.fa.gz", "genome.2bit", "genome.fa.bz2"]
+        .iter()
+        .map(|f| genome_input(f))
+        .chain([
+            genome_like.path().to_str().unwrap().to_owned(),
+            indexed_copy(dir.path(), genome_like.path())
+                .to_str()
+                .unwrap()
+                .to_owned(),
+        ])
+        .collect();
+    for base in CHUNKED_RUNS {
+        for input in &inputs {
+            let run = |chunk: &str| {
+                let mut args: Vec<String> = base.iter().map(|s| (*s).to_owned()).collect();
+                args.extend(["--no-header", "-t", "8", "--chunk-size", chunk].map(str::to_owned));
+                if base[0] == "detect" {
+                    args.extend(["-f", "tsv"].map(str::to_owned));
+                    args.extend(ANNOTATION[..9].iter().map(|s| (*s).to_owned()));
+                }
+                args.push(input.clone());
+                let out = cpgisle().args(&args).output().unwrap();
+                assert!(
+                    out.status.success(),
+                    "{args:?}: {}",
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                String::from_utf8(out.stdout).unwrap()
+            };
+            let whole = run("0");
+            assert!(whole.lines().count() > 3, "{base:?} {input}: {whole}");
+            for chunk in ["1", "7", "100", "4096"] {
+                assert_eq!(run(chunk), whole, "{base:?} {input} --chunk-size {chunk}");
+            }
+        }
+    }
+}
+
+#[test]
+fn chunk_size_is_not_in_the_provenance() {
+    let header = |chunk: &str| {
+        detect(&["planted.fa"], &["-f", "tsv", "--chunk-size", chunk])
+            .lines()
+            .next()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(header("0"), header("1000"));
+}

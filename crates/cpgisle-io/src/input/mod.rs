@@ -22,6 +22,9 @@ use std::path::{Path, PathBuf};
 
 pub use fasta::{Contig, FastaReader, RawContig};
 
+use cpgisle_core::seq::{MaskPolicy, NormalizeReport};
+use rayon::prelude::*;
+
 use crate::error::IoError;
 use sniff::{Sniffed, sniff};
 
@@ -63,6 +66,57 @@ pub trait RandomAccess: Send + Sync + Debug {
     /// # Errors
     /// If the file cannot be read or does not match its index.
     fn read(&self, i: usize) -> Result<RawContig, IoError>;
+
+    /// Read contig `i` and normalize it, with reading and normalization
+    /// split into pieces of about `chunk_size` bases that run in parallel on
+    /// the current `rayon` pool (`0` = one piece; DESIGN §8.4). Same result
+    /// as [`Self::read`] followed by [`RawContig::normalize`]. The default
+    /// does not split.
+    ///
+    /// # Errors
+    /// As [`Self::read`].
+    fn read_normalized(
+        &self,
+        i: usize,
+        mask: MaskPolicy,
+        chunk_size: u64,
+    ) -> Result<Contig, IoError> {
+        let _ = chunk_size;
+        Ok(self.read(i)?.normalize(mask))
+    }
+}
+
+/// Allocate `len` bases and fill them in pieces of `chunk_size` bases
+/// (rounded up to a multiple of 4, so pieces start on 2bit byte boundaries;
+/// `0` = one piece), in parallel on the current `rayon` pool: `fill(start,
+/// out)` writes bases `[start, start + out.len())` (normalizing them if the
+/// caller asked for it) and reports what normalization changed. On failure,
+/// the error of the first failing piece is returned.
+pub(crate) fn load_pieces<F>(
+    len: usize,
+    chunk_size: u64,
+    fill: F,
+) -> Result<(Vec<u8>, NormalizeReport), IoError>
+where
+    F: Fn(u64, &mut [u8]) -> Result<NormalizeReport, IoError> + Sync,
+{
+    let mut seq = vec![0u8; len];
+    let size = match usize::try_from(chunk_size) {
+        Ok(0) | Err(_) => len,
+        Ok(c) => c.next_multiple_of(4).min(len),
+    }
+    .max(1);
+    let run = |(k, piece): (usize, &mut [u8])| fill((k * size) as u64, piece);
+    let reports: Vec<_> = if size >= len {
+        seq.chunks_mut(size).enumerate().map(run).collect()
+    } else {
+        seq.par_chunks_mut(size).enumerate().map(run).collect()
+    };
+    let mut report = NormalizeReport::default();
+    for r in reports {
+        report.merge(&r?);
+    }
+    Ok((seq, report))
 }
 
 /// An opened input.

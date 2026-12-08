@@ -9,6 +9,7 @@
 //! Coordinates are 0-based, half-open `[start, end)`, `u64` throughout.
 
 pub mod annotate;
+pub mod chunk;
 pub mod detect;
 pub mod error;
 pub mod interval;

@@ -21,8 +21,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, anyhow};
-use cpgisle_core::seq::MaskPolicy;
-use cpgisle_io::input::{InputFormat, RandomAccess, RawContig, Source, open_source};
+use cpgisle_core::seq::{MaskPolicy, normalize_chunked};
+use cpgisle_io::input::{Contig, InputFormat, RandomAccess, RawContig, Source, open_source};
 use crossbeam_channel::Sender;
 use rayon::iter::{ParallelBridge, ParallelIterator};
 use regex::Regex;
@@ -35,6 +35,9 @@ pub struct Inputs<'a> {
     pub paths: &'a [PathBuf],
     pub format: InputFormat,
     pub mask: MaskPolicy,
+    /// Bases per piece when a contig is read or normalized in parallel
+    /// (`--chunk-size`, DESIGN §8.4; 0 = whole contigs).
+    pub chunk_size: u64,
 }
 
 /// A contig handed to a worker.
@@ -43,7 +46,37 @@ pub struct Work {
     pub seq_no: u64,
     /// Index of the contig among processed contigs.
     pub contig_idx: u32,
-    pub raw: RawContig,
+    seq: Loaded,
+}
+
+/// A contig as the producer hands it over.
+enum Loaded {
+    /// Read by the sequential reader; the worker normalizes it.
+    Raw {
+        raw: RawContig,
+        mask: MaskPolicy,
+        chunk_size: u64,
+    },
+    /// Read and normalized in parallel pieces by the worker itself.
+    Normalized(Contig),
+}
+
+impl Work {
+    /// The normalized contig.
+    pub fn contig(self) -> Contig {
+        match self.seq {
+            Loaded::Raw {
+                raw,
+                mask,
+                chunk_size,
+            } => {
+                let RawContig { name, mut seq } = raw;
+                let report = normalize_chunked(&mut seq, mask, chunk_size);
+                Contig { name, seq, report }
+            }
+            Loaded::Normalized(c) => c,
+        }
+    }
 }
 
 /// A message to the collector, handled in sequence order.
@@ -232,9 +265,9 @@ pub fn produce<T: Send>(
                 Source::Stream(_) => None,
             })
             .collect();
-        produce_indexed(&indexed, sel, required, pool, events, cancel, process);
+        produce_indexed(src, &indexed, sel, required, pool, events, cancel, process);
     } else {
-        produce_sequential(sources, sel, required, pool, events, cancel, process);
+        produce_sequential(src, sources, sel, required, pool, events, cancel, process);
     }
 }
 
@@ -249,7 +282,9 @@ struct Planned {
 
 /// Random access: admit every contig up front, then let the workers read and
 /// process them largest first (LPT, DESIGN §8.2).
+#[allow(clippy::too_many_arguments)]
 fn produce_indexed<T: Send>(
+    src: &Inputs,
     sources: &[Box<dyn RandomAccess>],
     sel: &Selection,
     required: &[String],
@@ -309,13 +344,13 @@ fn produce_indexed<T: Send>(
             let p = &plan[k];
             let r = &sources[p.source];
             let event = r
-                .read(p.index)
+                .read_normalized(p.index, src.mask, src.chunk_size)
                 .with_context(|| format!("reading {}", r.input()))
-                .and_then(|raw| {
+                .and_then(|contig| {
                     process(Work {
                         seq_no: p.seq_no,
                         contig_idx: p.contig_idx,
-                        raw,
+                        seq: Loaded::Normalized(contig),
                     })
                 })
                 .map_or_else(Event::Failed, Event::Contig);
@@ -327,7 +362,9 @@ fn produce_indexed<T: Send>(
 /// Sequential: a reader thread reads the inputs in order (only the admitted
 /// contigs of random-access inputs) and hands contigs to the workers through
 /// a bounded channel; at most `threads + 2` sequences are resident.
+#[allow(clippy::too_many_arguments)]
 fn produce_sequential<T: Send>(
+    src: &Inputs,
     sources: Vec<Source>,
     sel: &Selection,
     required: &[String],
@@ -338,7 +375,12 @@ fn produce_sequential<T: Send>(
 ) {
     let (work_tx, work_rx) = crossbeam_channel::bounded::<Work>(1);
     std::thread::scope(|s| {
-        s.spawn(move || read_sequential(sources, sel, required, &work_tx, events, cancel));
+        let (mask, chunk_size) = (src.mask, src.chunk_size);
+        s.spawn(move || {
+            read_sequential(
+                sources, sel, required, &work_tx, events, cancel, mask, chunk_size,
+            );
+        });
         pool.install(|| {
             work_rx
                 .into_iter()
@@ -356,6 +398,7 @@ fn produce_sequential<T: Send>(
 }
 
 /// Reader thread of [`produce_sequential`].
+#[allow(clippy::too_many_arguments)]
 fn read_sequential<T>(
     sources: Vec<Source>,
     sel: &Selection,
@@ -363,6 +406,8 @@ fn read_sequential<T>(
     work_tx: &Sender<Work>,
     events: &Sender<(u64, Event<T>)>,
     cancel: &AtomicBool,
+    mask: MaskPolicy,
+    chunk_size: u64,
 ) {
     let mut seq_no = 0u64;
     let emit = |seq_no: &mut u64, event: Event<T>| {
@@ -390,7 +435,11 @@ fn read_sequential<T>(
                 let work = Work {
                     seq_no: *seq_no,
                     contig_idx,
-                    raw,
+                    seq: Loaded::Raw {
+                        raw,
+                        mask,
+                        chunk_size,
+                    },
                 };
                 work_tx.send(work).map_err(|_| ())?;
                 *seq_no += 1;

@@ -1,6 +1,7 @@
 //! Per-contig pipeline (DESIGN §7): detect → merge → statistics → flanks →
 //! clusters → sorted features.
 
+use rayon::prelude::*;
 use smallvec::SmallVec;
 
 use crate::annotate::{
@@ -24,6 +25,10 @@ pub struct PipelineOptions {
     pub flanks: FlankParams,
     /// Island clusters (`--cluster-gap`, `--cluster-min-members`).
     pub cluster: Option<ClusterParams>,
+    /// Split the work on a contig into pieces of this many positions run in
+    /// parallel (`--chunk-size`, DESIGN §8.4; `0` = no split). Performance
+    /// only: results are identical for every value.
+    pub chunk_size: u64,
 }
 
 /// Features (and optional track) of one contig, in output order.
@@ -45,7 +50,7 @@ pub fn process_contig(
     detector: &dyn Detector,
     opts: &PipelineOptions,
 ) -> Result<ContigResult, CoreError> {
-    let out = detector.detect(view)?;
+    let out = detector.detect_chunked(view, opts.chunk_size)?;
     let eval = opts.merge.is_some().then(|| detector.evaluator(view.seq));
     let target = Target {
         contig_idx,
@@ -97,11 +102,6 @@ pub fn annotate_contig(
         None => islands,
     };
     debug_assert!(crate::detect::islands_are_valid(islands, target.len));
-    let stats = |start, end| {
-        target
-            .seq
-            .map(|seq| IslandStats::compute(seq, start, end, opts.formula))
-    };
     let mut features: Vec<Feature> = islands
         .iter()
         .map(|isl| Feature {
@@ -112,7 +112,7 @@ pub fn annotate_contig(
             side: None,
             parents: SmallVec::new(),
             members: 0,
-            stats: stats(isl.start, isl.end),
+            stats: None,
             score: isl.score,
             p_value: isl.p_value,
             algorithm: target.algorithm,
@@ -129,13 +129,30 @@ pub fn annotate_contig(
         end: r.end,
         kind: r.kind,
         side: r.side,
-        stats: stats(r.start, r.end),
+        stats: None,
         parents: r.parents,
         members: r.members,
         score: None,
         p_value: None,
         algorithm: target.algorithm,
     }));
+    if let Some(seq) = target.seq {
+        let chunk = opts.chunk_size;
+        let fill = |f: &mut Feature| {
+            f.stats = Some(IslandStats::compute_chunked(
+                seq,
+                f.start,
+                f.end,
+                opts.formula,
+                chunk,
+            ));
+        };
+        if chunk == 0 {
+            features.iter_mut().for_each(fill);
+        } else {
+            features.par_iter_mut().for_each(fill);
+        }
+    }
     sort_features(&mut features);
     features
 }
@@ -221,6 +238,14 @@ mod annotate_tests {
             ]
         );
         assert!(features.iter().all(|f| f.stats.is_some()));
+        let chunked = PipelineOptions {
+            chunk_size: 7,
+            ..opts
+        };
+        assert_eq!(
+            format!("{:?}", annotate_contig(&target, &islands, None, &chunked)),
+            format!("{features:?}")
+        );
         // Merging the two islands: one island, rescored over the gap.
         let opts = PipelineOptions {
             merge: Some(MergeParams {

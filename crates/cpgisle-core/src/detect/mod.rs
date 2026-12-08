@@ -28,23 +28,33 @@ pub trait Detector: Send + Sync {
         Ok(())
     }
 
-    /// Detect islands in one contig (or chunk). Output coordinates are
-    /// relative to `view.seq`; the pipeline adds `view.offset`.
+    /// Detect islands in one contig. Output coordinates are relative to
+    /// `view.seq`; the pipeline adds `view.offset`.
     ///
     /// # Errors
     /// On invalid detector state.
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError>;
 
+    /// Exactly what [`Detector::detect`] returns, with the work split into
+    /// pieces of `chunk_size` positions that run in parallel on the current
+    /// `rayon` pool and are reconciled exactly (DESIGN §8.4). `0` = no split.
+    /// The default does not split.
+    ///
+    /// # Errors
+    /// As [`Detector::detect`].
+    fn detect_chunked(
+        &self,
+        view: &ContigView,
+        chunk_size: u64,
+    ) -> Result<DetectOutput, CoreError> {
+        let _ = chunk_size;
+        self.detect(view)
+    }
+
     /// Judge arbitrary regions of `seq` (one whole contig) by the detector's
     /// own score and acceptance filters, given the region's counts. Used to
     /// rescore merged islands and for `--merge-refilter` (ALGORITHMS §5).
     fn evaluator<'a>(&'a self, seq: &'a [u8]) -> Evaluator<'a>;
-
-    /// Context (bp) a chunk needs on each side for correct results (M6).
-    /// `None` = cannot be chunked safely; run whole contigs.
-    fn chunk_overlap(&self) -> Option<u64> {
-        None
-    }
 }
 
 /// A region judged by a detector ([`Detector::evaluator`]).

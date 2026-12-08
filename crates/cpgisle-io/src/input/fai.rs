@@ -15,7 +15,9 @@ use std::path::{Path, PathBuf};
 
 use noodles_bgzf::{self as bgzf, gzi};
 
-use super::{ContigInfo, RandomAccess, RawContig};
+use cpgisle_core::seq::{MaskPolicy, NormalizeReport, normalize};
+
+use super::{Contig, ContigInfo, RandomAccess, RawContig, load_pieces};
 use crate::error::IoError;
 
 /// One `.fai` record.
@@ -25,18 +27,6 @@ struct Entry {
     offset: u64,
     line_bases: u64,
     line_width: u64,
-}
-
-impl Entry {
-    /// Bytes from the first base to the last one (terminators included).
-    fn span(&self) -> u64 {
-        if self.len == 0 {
-            return 0;
-        }
-        let full = self.len / self.line_bases;
-        let rem = self.len % self.line_bases;
-        full * self.line_width + rem
-    }
 }
 
 /// A FASTA file with a `.fai` index (and a `.gzi` index if bgzip-compressed).
@@ -91,11 +81,10 @@ impl IndexedFasta {
         })
     }
 
-    /// Read the bytes `[start, start + len)` of the (uncompressed) file,
-    /// plus the byte after them if there is one.
-    fn read_bytes(&self, start: u64, len: u64) -> io::Result<(Vec<u8>, Option<u8>)> {
+    /// A reader of the (uncompressed) file positioned at byte `start`.
+    fn reader_at(&self, start: u64) -> io::Result<Box<dyn Read>> {
         let file = File::open(&self.path)?;
-        let mut reader: Box<dyn Read> = match &self.gzi {
+        Ok(match &self.gzi {
             None => {
                 let mut f = file;
                 f.seek(SeekFrom::Start(start))?;
@@ -106,19 +95,115 @@ impl IndexedFasta {
                 r.seek(SeekFrom::Start(start))?;
                 Box::new(r)
             }
+        })
+    }
+
+    /// Fill `out` with bases `[start, start + out.len())` of contig `i`,
+    /// checking the line layout of the bytes they come from: the byte before
+    /// the first base (for the first piece), every line terminator, and the
+    /// end of the record (for the last piece). The bytes are read in blocks
+    /// of whole lines, so no second copy of the piece is held, and each block
+    /// is normalized (with `mask`) while it is in cache.
+    fn fill(
+        &self,
+        i: usize,
+        start: u64,
+        out: &mut [u8],
+        mask: Option<MaskPolicy>,
+    ) -> Result<NormalizeReport, IoError> {
+        const BLOCK_BYTES: u64 = 1 << 20;
+        let (info, e) = (&self.contigs[i], &self.entries[i]);
+        let mismatch = |why: &str| IoError::Parse {
+            input: self.input.clone(),
+            msg: format!(
+                "sequence {} does not match the index {} ({why}); rebuild the index (samtools faidx)",
+                info.name, self.fai
+            ),
         };
-        let mut buf = vec![0; usize::try_from(len).map_err(io::Error::other)?];
-        reader.read_exact(&mut buf)?;
-        let mut next = [0u8; 1];
-        let next = loop {
-            match reader.read(&mut next) {
-                Ok(0) => break None,
-                Ok(_) => break Some(next[0]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(e),
+        let read_error = |err: io::Error| {
+            if err.kind() == io::ErrorKind::UnexpectedEof {
+                mismatch("the file ends early")
+            } else {
+                IoError::Parse {
+                    input: self.input.clone(),
+                    msg: format!("reading sequence {}: {err}", info.name),
+                }
             }
         };
-        Ok((buf, next))
+        let end = start + out.len() as u64;
+        let (lb, lw) = (e.line_bases, e.line_width);
+        // Byte of base b (for b = len: the end of the record's last line).
+        let pos = |b: u64| e.offset + b / lb * lw + b % lb;
+        let first = start == 0;
+        let mut reader = self
+            .reader_at(pos(start) - u64::from(first))
+            .map_err(read_error)?;
+        if first {
+            let mut before = [0u8; 1];
+            reader.read_exact(&mut before).map_err(read_error)?;
+            if before[0] != b'\n' {
+                return Err(mismatch(
+                    "the sequence does not start at the indexed offset",
+                ));
+            }
+        }
+        let lines_per_block = (BLOCK_BYTES / lw).max(1);
+        let mut report = NormalizeReport::default();
+        let mut buf = Vec::new();
+        let (mut b, mut written) = (start, 0usize);
+        while b < end {
+            // Up to the end of a block of whole lines (or of the piece).
+            let next = end.min((b / lb + lines_per_block) * lb);
+            let n = usize::try_from(next - b).unwrap_or(usize::MAX);
+            buf.resize(usize::try_from(pos(next) - pos(b)).unwrap_or(usize::MAX), 0);
+            reader.read_exact(&mut buf).map_err(read_error)?;
+            let block = &mut out[written..written + n];
+            unwrap_lines(e, &buf, b % lb, block).map_err(mismatch)?;
+            if let Some(m) = mask {
+                report.merge(&normalize(block, m));
+            }
+            (b, written) = (next, written + n);
+        }
+        if end == e.len {
+            // The record must end here: a line break after a partial last
+            // line, and the next record (or a blank line, or the end of the
+            // file) after a full one.
+            let mut byte = [0u8; 1];
+            let next = loop {
+                match reader.read(&mut byte) {
+                    Ok(0) => break None,
+                    Ok(_) => break Some(byte[0]),
+                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
+                    Err(err) => return Err(read_error(err)),
+                }
+            };
+            let ok = match next {
+                None | Some(b'\n' | b'\r') => true,
+                Some(b'>') => e.len % lb == 0,
+                Some(_) => false,
+            };
+            if !ok {
+                return Err(mismatch("the sequence continues past its indexed length"));
+            }
+        }
+        Ok(report)
+    }
+
+    /// Contig `i`, read in pieces of `chunk_size` bases in parallel and
+    /// normalized if `mask` is given.
+    fn load(&self, i: usize, chunk_size: u64, mask: Option<MaskPolicy>) -> Result<Contig, IoError> {
+        let info = &self.contigs[i];
+        let len = usize::try_from(info.len).map_err(|_| IoError::Parse {
+            input: self.input.clone(),
+            msg: format!("sequence {} is too long for this platform", info.name),
+        })?;
+        let (seq, report) =
+            load_pieces(len, chunk_size, |start, out| self.fill(i, start, out, mask))?;
+        Ok(Contig {
+            name: info.name.clone(),
+            seq,
+            report,
+        })
     }
 }
 
@@ -176,48 +261,35 @@ fn parse_fai(input: impl BufRead) -> Result<(Vec<ContigInfo>, Vec<Entry>), Strin
     Ok((contigs, entries))
 }
 
-/// Check the line layout of `raw` (the byte before the first base, then the
-/// sequence span) against `e`, and remove the line terminators in place.
-/// `next` is the byte after the span, if any.
-fn unwrap_lines(e: &Entry, mut raw: Vec<u8>, next: Option<u8>) -> Result<Vec<u8>, &'static str> {
-    if raw.first() != Some(&b'\n') {
-        return Err("the sequence does not start at the indexed offset");
-    }
+/// Copy the bases of `raw` into `out`, removing line terminators and
+/// checking the layout of `e`: `raw` starts at column `col` of a line, every
+/// line holds `line_bases` bases (no terminator or `>` among them), and every
+/// full line ends in `\n` or `\r\n`.
+fn unwrap_lines(e: &Entry, raw: &[u8], col: u64, out: &mut [u8]) -> Result<(), &'static str> {
     let lb = usize::try_from(e.line_bases).unwrap_or(usize::MAX);
-    let lw = usize::try_from(e.line_width).unwrap_or(usize::MAX);
+    let term = usize::try_from(e.line_width - e.line_bases).unwrap_or(usize::MAX);
     let is_base = |b: &u8| !matches!(b, b'\n' | b'\r' | b'>');
-    let mut write = 0;
-    let mut read = 1;
-    while read < raw.len() {
-        let bases_end = (read + lb).min(raw.len());
-        if !raw[read..bases_end].iter().all(is_base) {
+    let mut col = usize::try_from(col).unwrap_or(usize::MAX);
+    let (mut read, mut write) = (0, 0);
+    while write < out.len() {
+        let n = (lb - col).min(out.len() - write);
+        let bases = &raw[read..read + n];
+        if !bases.iter().all(is_base) {
             return Err("a line is shorter than the index says");
         }
-        raw.copy_within(read..bases_end, write);
-        write += bases_end - read;
-        if bases_end == raw.len() {
-            break;
+        out[write..write + n].copy_from_slice(bases);
+        (read, write, col) = (read + n, write + n, col + n);
+        if col == lb {
+            let t = &raw[read..read + term];
+            if t != b"\n" && t != b"\r\n" {
+                return Err("a line is longer than the index says");
+            }
+            read += term;
+            col = 0;
         }
-        let term = &raw[bases_end..read + lw];
-        if term != b"\n" && term != b"\r\n" {
-            return Err("a line is longer than the index says");
-        }
-        read += lw;
     }
-    // The record must end here: a line break after a partial last line, and
-    // the next record (or a blank line, or the end of the file) after a full
-    // one.
-    let partial = e.len % e.line_bases.max(1) != 0;
-    let ok = match next {
-        None | Some(b'\n' | b'\r') => true,
-        Some(b'>') => !partial || e.len == 0,
-        Some(_) => false,
-    };
-    if !ok {
-        return Err("the sequence continues past its indexed length");
-    }
-    raw.truncate(write);
-    Ok(raw)
+    debug_assert_eq!(read, raw.len());
+    Ok(())
 }
 
 impl RandomAccess for IndexedFasta {
@@ -238,36 +310,17 @@ impl RandomAccess for IndexedFasta {
     }
 
     fn read(&self, i: usize) -> Result<RawContig, IoError> {
-        let (info, e) = (&self.contigs[i], &self.entries[i]);
-        let mismatch = |why: &str| IoError::Parse {
-            input: self.input.clone(),
-            msg: format!(
-                "sequence {} does not match the index {} ({why}); rebuild the index (samtools faidx)",
-                info.name, self.fai
-            ),
-        };
-        if e.len == 0 {
-            return Ok(RawContig {
-                name: info.name.clone(),
-                seq: Vec::new(),
-            });
-        }
-        let (raw, next) = self.read_bytes(e.offset - 1, e.span() + 1).map_err(|err| {
-            if err.kind() == io::ErrorKind::UnexpectedEof {
-                mismatch("the file ends early")
-            } else {
-                IoError::Parse {
-                    input: self.input.clone(),
-                    msg: format!("reading sequence {}: {err}", info.name),
-                }
-            }
-        })?;
-        let seq = unwrap_lines(e, raw, next).map_err(mismatch)?;
-        debug_assert_eq!(seq.len() as u64, e.len);
-        Ok(RawContig {
-            name: info.name.clone(),
-            seq,
-        })
+        let Contig { name, seq, .. } = self.load(i, 0, None)?;
+        Ok(RawContig { name, seq })
+    }
+
+    fn read_normalized(
+        &self,
+        i: usize,
+        mask: MaskPolicy,
+        chunk_size: u64,
+    ) -> Result<Contig, IoError> {
+        self.load(i, chunk_size, Some(mask))
     }
 }
 
@@ -314,7 +367,33 @@ pub(crate) mod tests {
     fn read_all(fa: &[u8], fai: &str) -> Result<Vec<RawContig>, IoError> {
         let (fa, fai) = (temp(fa), temp(fai.as_bytes()));
         let f = IndexedFasta::open(fa.path(), fai.path())?;
-        (0..f.contigs().len()).map(|i| f.read(i)).collect()
+        let whole: Result<Vec<RawContig>, IoError> =
+            (0..f.contigs().len()).map(|i| f.read(i)).collect();
+        // Reading in pieces gives the same sequences, or the same error.
+        for chunk in [1, 4, 5, 8] {
+            for i in 0..f.contigs().len() {
+                let pieces = f.read_normalized(i, MaskPolicy::Ignore, chunk);
+                match (&whole, pieces) {
+                    (Ok(w), Ok(c)) => assert_eq!(c, w[i].clone().normalize(MaskPolicy::Ignore)),
+                    (Err(_), _) | (_, Err(_)) => {}
+                }
+            }
+        }
+        let errors: Vec<String> = (0..f.contigs().len())
+            .filter_map(|i| f.read_normalized(i, MaskPolicy::Ignore, 4).err())
+            .map(|e| e.to_string())
+            .collect();
+        if let Err(e) = &whole {
+            assert!(
+                errors
+                    .iter()
+                    .any(|c| c.split(" (").nth(1) == e.to_string().split(" (").nth(1)),
+                "chunked reading reports {errors:?}, whole reading {e}"
+            );
+        } else {
+            assert_eq!(errors, Vec::<String>::new());
+        }
+        whole
     }
 
     const RECORDS: [(&str, &[u8]); 4] = [
@@ -333,6 +412,32 @@ pub(crate) mod tests {
                 for ((name, seq), raw) in RECORDS.iter().zip(&got) {
                     assert_eq!((raw.name.as_str(), &raw.seq[..]), (*name, *seq), "w{width}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn reads_records_longer_than_a_block() {
+        // ~2.4 MB of file per record: several 1 MiB read blocks per piece.
+        let seq: Vec<u8> = b"ACGTNacgtn"
+            .iter()
+            .cycle()
+            .take(1_200_001)
+            .copied()
+            .collect();
+        let records = [("long", &seq[..]), ("tail", &b"ACG"[..])];
+        for (width, crlf) in [(1, false), (7, true)] {
+            let (fa, fai) = fasta_and_fai(&records, width, crlf);
+            let (fa, fai) = (temp(&fa), temp(fai.as_bytes()));
+            let f = IndexedFasta::open(fa.path(), fai.path()).unwrap();
+            assert_eq!(f.read(0).unwrap().seq, seq);
+            assert_eq!(f.read(1).unwrap().seq, b"ACG");
+            let want = f.read(0).unwrap().normalize(MaskPolicy::SoftToN);
+            for chunk in [300_001, 1_000_000] {
+                assert_eq!(
+                    f.read_normalized(0, MaskPolicy::SoftToN, chunk).unwrap(),
+                    want
+                );
             }
         }
     }
@@ -406,6 +511,10 @@ pub(crate) mod tests {
         for (i, (name, seq)) in RECORDS.iter().enumerate() {
             let raw = f.read(i).unwrap();
             assert_eq!((raw.name.as_str(), &raw.seq[..]), (*name, *seq));
+            for chunk in [0, 1, 4, 8] {
+                let c = f.read_normalized(i, MaskPolicy::SoftToN, chunk).unwrap();
+                assert_eq!(c, raw.clone().normalize(MaskPolicy::SoftToN));
+            }
         }
     }
 }

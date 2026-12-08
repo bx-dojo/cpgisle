@@ -128,6 +128,15 @@ pub struct ProfileArgs {
         help_heading = "Performance"
     )]
     pub threads: usize,
+
+    /// Split the work on each contig into chunks of this many bases (0 = off).
+    #[arg(
+        long,
+        value_name = "BP",
+        default_value_t = crate::config::DEFAULT_CHUNK_SIZE,
+        help_heading = "Performance"
+    )]
+    pub chunk_size: u64,
 }
 
 /// A `profile` metric (`--metric`).
@@ -699,8 +708,8 @@ pub struct PerformanceOpts {
     #[arg(short, long, value_name = "N", default_value_t = 0)]
     pub threads: usize,
 
-    /// Split contigs longer than this into chunks (0 = off).
-    #[arg(long, value_name = "BP", default_value_t = 10_000_000)]
+    /// Split the work on each contig into chunks of this many bases (0 = off).
+    #[arg(long, value_name = "BP", default_value_t = crate::config::DEFAULT_CHUNK_SIZE)]
     pub chunk_size: u64,
 }
 

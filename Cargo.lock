@@ -314,6 +314,7 @@ version = "0.1.0"
 dependencies = [
  "criterion",
  "proptest",
+ "rayon",
  "smallvec",
  "statrs",
  "thiserror",
@@ -328,6 +329,7 @@ dependencies = [
  "needletail",
  "noodles-bgzf",
  "proptest",
+ "rayon",
  "serde_json",
  "smallvec",
  "tempfile",

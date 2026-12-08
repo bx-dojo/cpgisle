@@ -121,6 +121,22 @@ pub fn normalize(seq: &mut [u8], policy: MaskPolicy) -> NormalizeReport {
     }
 }
 
+/// [`normalize`] over pieces of `chunk_size` bases in parallel on the current
+/// `rayon` pool (`0` = one piece); same bytes and report.
+pub fn normalize_chunked(seq: &mut [u8], policy: MaskPolicy, chunk_size: u64) -> NormalizeReport {
+    use rayon::prelude::*;
+    let size = usize::try_from(chunk_size).unwrap_or(usize::MAX);
+    if size == 0 || size >= seq.len() {
+        return normalize(seq, policy);
+    }
+    seq.par_chunks_mut(size)
+        .map(|piece| normalize(piece, policy))
+        .reduce(NormalizeReport::default, |mut a, b| {
+            a.merge(&b);
+            a
+        })
+}
+
 /// True if a CpG starts at `i` (`seq[i] == C && seq[i + 1] == G`).
 #[inline]
 pub fn is_cpg(seq: &[u8], i: usize) -> bool {
@@ -174,5 +190,19 @@ mod tests {
         let hits: Vec<usize> = (0..s.len()).filter(|&i| is_cpg(s, i)).collect();
         assert_eq!(hits, vec![0, 3, 6]);
         assert!(!is_cpg(b"C", 0));
+    }
+
+    #[test]
+    fn chunked_normalization_is_identical() {
+        let raw: Vec<u8> = b"ACGTacgtNnRYkm-.xACGTacgt".repeat(7);
+        for policy in [MaskPolicy::Ignore, MaskPolicy::SoftToN] {
+            let mut whole = raw.clone();
+            let want = normalize(&mut whole, policy);
+            for chunk in [1, 2, 3, 5, 16, 1000] {
+                let mut s = raw.clone();
+                assert_eq!(normalize_chunked(&mut s, policy, chunk), want);
+                assert_eq!(s, whole);
+            }
+        }
     }
 }
