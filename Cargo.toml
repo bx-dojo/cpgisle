@@ -9,6 +9,7 @@ edition = "2024"
 rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/bx-dojo/cpgisle"
+homepage = "https://bx-dojo.github.io/cpgisle/"
 keywords = ["bioinformatics", "cpg-island", "genomics", "dna"]
 categories = ["science", "command-line-utilities"]
 
