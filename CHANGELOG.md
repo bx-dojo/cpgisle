@@ -4,7 +4,7 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] — 2026-12-09
 
 Everything since 0.1.0: four more detectors, annotation, all planned formats,
 intra-contig parallelism, user documentation and release tooling.
@@ -67,4 +67,5 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
+[0.2.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.1.0

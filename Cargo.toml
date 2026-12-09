@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/cpgisle-core", "crates/cpgisle-io", "crates/cpgisle"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 # Minimum supported Rust version: the first release with edition 2024.
 rust-version = "1.85"
@@ -14,8 +14,8 @@ categories = ["science", "command-line-utilities"]
 
 [workspace.dependencies]
 # Internal crates (dependency direction: cpgisle -> cpgisle-io -> cpgisle-core).
-cpgisle-core = { path = "crates/cpgisle-core", version = "0.1.0" }
-cpgisle-io = { path = "crates/cpgisle-io", version = "0.1.0" }
+cpgisle-core = { path = "crates/cpgisle-core", version = "0.2.0" }
+cpgisle-io = { path = "crates/cpgisle-io", version = "0.2.0" }
 
 # Libraries
 needletail = { version = "0.7", default-features = false, features = ["flate2", "bzip2", "xz2", "zstd"] }
