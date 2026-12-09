@@ -1,0 +1,23 @@
+# Project website (mdBook, https://rust-lang.github.io/mdBook/).
+# The pages in src/ only include the Markdown files of the repository
+# (README, CHANGELOG, docs/), at the same relative paths, so the links between
+# them work both on GitHub and on the site. Build: scripts/build_site.sh.
+
+[book]
+title = "cpgisle"
+description = "Fast CpG island detection with multiple published algorithms"
+authors = ["Takaya Saito"]
+language = "en"
+
+[build]
+build-dir = "../target/book"
+create-missing = false
+# `mdbook serve` reloads when an included file changes.
+extra-watch-dirs = ["../docs"]
+
+[output.html]
+site-url = "/cpgisle/"
+git-repository-url = "https://github.com/bx-dojo/cpgisle"
+default-theme = "light"
+preferred-dark-theme = "navy"
+no-section-label = true
