@@ -163,3 +163,90 @@ a division and a logarithm per base was 9.4 s. Interleaving several blocks'
 recurrences in one loop would overlap their latencies; not done (no
 performance target for the HMM). Writing the track costs about 3 s of
 formatting on top of the posterior.
+
+## M8 — 2026-12-09: comparison with other tools
+
+`scripts/bench_tools.sh` (same machine and build; single runs with
+`/usr/bin/time`, inputs in the page cache; cpgisle at 1 and 16 threads).
+Every other tool is run as a black box (clean-room rule):
+
+| tool | version, source | what it computes |
+|---|---|---|
+| UCSC `cpg_lh` | prebuilt binary, `hgdownload.soe.ucsc.edu/admin/exe/linux.x86_64` | the `cpgIslandExt` method (≙ `detect ucsc`) |
+| CpGIScan | 1.0 Linux binary from its repository (GPL-2.0) | window search; defaults ≥ 500 bp, GC ≥ 55%, O/E ≥ 0.65 (the Takai–Jones values) |
+| marceelrf/cpg | 0.3.1 release binary (MIT) | `finder --criteria takai` / `gardiner` |
+| EMBOSS `newcpgreport` | 6.6.0 (bioconda) | 200-bp windows averaged over 10 windows, GGF thresholds |
+| `CpGcluster.pl` | authors' script (git) | CpGcluster, median distance, p ≤ 1e-5 (≙ `detect cpgcluster`) |
+
+Only `cpg_lh` and `CpGcluster.pl` implement the same procedure as a cpgisle
+detector. CpGIScan, marceelrf/cpg and EMBOSS apply similar thresholds with
+their own search procedures, so their island counts differ by design
+(`docs/validation/window_m3.md`).
+
+### chr21 (uppercased, 46.7 Mb)
+
+| tool | method | threads | wall time (s) | peak RSS (MB) | islands |
+|---|---|---:|---:|---:|---:|
+| UCSC cpg_lh | running score | 1 | 0.65 | 65 | 754 |
+| cpgisle `ucsc` | running score | 1 / 16 | 0.35 / 0.21 | 104 | 754 |
+| CpGIScan | ≥ 500 bp, GC ≥ 55%, O/E ≥ 0.65 | own | 1.75 | 67 | 687 |
+| marceelrf/cpg | `takai` preset | all | 67.12 | 92 | 729 |
+| cpgisle `takai-jones` | Takai & Jones procedure | 1 / 16 | 0.54 / 0.32 | 104 | 365 |
+| EMBOSS newcpgreport | GGF thresholds, averaged windows | 1 | 44.05 | 735 | 2 022 |
+| marceelrf/cpg | `gardiner` preset | all | 60.59 | 92 | 6 907 |
+| cpgisle `ggf` | union of GGF windows | 1 / 16 | 0.74 / 0.40 | 104 | 5 886 |
+| CpGcluster.pl | median distance, p ≤ 1e-5 | 1 | 21.57 | 548 | 3 056 |
+| cpgisle `cpgcluster` | same | 1 / 16 | 0.32 / 0.19 | 104 | 3 056 |
+| cpgisle `hmm` | Viterbi | 1 / 16 | 0.69 / 0.57 | 104 | 1 687 |
+
+On one contig, extra threads help only through chunking (10 Mb pieces), and
+reading the file is a fixed cost. `cpgisle ucsc` and `cpg_lh` give identical
+islands on chr21, as do `cpgisle cpgcluster` and `CpGcluster.pl` (3 056
+clusters, as in `docs/validation/cpgcluster_m3.md`).
+
+### hg38 (`hg38.fa` + `.fai`, 455 contigs, 3.1 Gb; lowercase read as uppercase)
+
+EMBOSS, marceelrf/cpg and `CpGcluster.pl` are left out: at their chr21 speed
+they would need 25–75 minutes.
+
+| tool | method | threads | wall time (s) | peak RSS (MB) | islands |
+|---|---|---:|---:|---:|---:|
+| UCSC cpg_lh | running score | 1 | 41.77 | 3 176 | 55 149 |
+| cpgisle `ucsc` | running score | 1 | 15.41 | 243 | 55 147 |
+| cpgisle `ucsc` | | 16 | 1.45 | 2 203 | 55 147 |
+| CpGIScan | ≥ 500 bp, GC ≥ 55%, O/E ≥ 0.65 | own | 16.31 | 2 095 | 53 840 |
+| cpgisle `takai-jones` | Takai & Jones procedure | 1 | 27.93 | 244 | 28 601 |
+| cpgisle `takai-jones` | | 16 | 2.52 | 2 422 | 28 601 |
+| CpGIScan | `--length 200 --gcc 50 --oe 0.6` | own | 18.04 | 2 288 | 454 365 |
+| cpgisle `ggf` | union of GGF windows | 1 | 42.40 | 249 | 386 903 |
+| cpgisle `ggf` | | 16 | 3.88 | 2 460 | 386 903 |
+| cpgisle `cpgcluster` | | 1 / 16 | 13.69 / 1.33 | 275 / 2 256 | 208 087 |
+| cpgisle `hmm` | Viterbi | 1 / 16 | 43.41 / 4.34 | 292 / 2 585 | 87 392 |
+
+Agreement on hg38 ("A hit by B" = share of A's islands overlapping one of
+B's; `scripts/compare_regions.py`):
+
+| comparison | n A | n B | exact | A hit by B | B hit by A | bp Jaccard |
+|---|---|---|---|---|---|---|
+| cpgisle `ucsc` (A) vs cpg_lh (B) | 55 147 | 55 149 | 55 147 | 100.0% | 100.0% | 1.000 |
+| cpgisle `takai-jones` (A) vs CpGIScan defaults (B) | 28 601 | 53 840 | 1 | 99.5% | 73.6% | 0.623 |
+| cpgisle `ggf` (A) vs CpGIScan 200/50/0.6 (B) | 386 903 | 454 365 | 11 853 | 97.7% | 99.9% | 0.779 |
+| CpGIScan defaults (A) vs cpg_lh (B) | 53 840 | 55 149 | 0 | 85.3% | 61.3% | 0.488 |
+
+Reading:
+
+- **`ucsc` = `cpg_lh`.** Every cpgisle island is a `cpg_lh` island with the
+  same coordinates. `cpg_lh` has 2 more (chr4:36374934-36375393 and
+  chr5:56397816-56398065), both with obs/exp exactly 0.6 (36·459/(162·170)
+  and 20·249/(83·100)). The filter is obs/exp > 0.6, and `cpg_lh` keeps them
+  only through single-precision rounding, the artefact documented in
+  `docs/validation/ucsc_m1.md` that cpgisle does not reproduce. Single-threaded,
+  cpgisle is 2.7× faster than `cpg_lh` with 1/13 of the memory (it holds one
+  contig, `cpg_lh` the whole genome). At 16 threads it is 29× faster.
+- **CpGIScan** is the fastest of the other tools (16 s for hg38, multithreaded)
+  but it is not the Takai–Jones procedure: with the same thresholds it reports
+  1.9× as many islands as `takai-jones` (no seven-CpG window condition, no
+  stepwise extension and trimming). Nearly every `takai-jones` island
+  (99.5%) overlaps a CpGIScan island.
+- **marceelrf/cpg, EMBOSS, CpGcluster.pl** take 20–70 s for chr21, where
+  cpgisle needs 0.3–0.7 s on one thread (60–125× faster).
