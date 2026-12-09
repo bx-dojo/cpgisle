@@ -1,0 +1,33 @@
+name: Platforms
+
+# Cross-platform tests before a release (MILESTONES M8): the everyday CI
+# (ci.yml) runs on Linux x86_64 only; this runs the whole test suite on the
+# other release platforms. Triggered by release branches and by hand.
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, macos-14, macos-13, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - name: Smoke test (release build)
+        shell: bash
+        run: |
+          cargo build --release
+          ./target/release/cpgisle detect ucsc -t 2 -f tsv tests/data/planted.fa
+          ./target/release/cpgisle detect hmm -t 2 tests/data/genome.2bit
