@@ -1,5 +1,6 @@
 //! bedGraph writer for detector score tracks (`detect hmm --track`,
-//! DESIGN §10.6): values with 4 decimals, touching intervals with the same
+//! DESIGN §10.6): values with a fixed number of decimals, touching intervals
+//! with the same
 //! printed value merged, positions without a value left out; optional
 //! `track type=bedGraph` line. Contigs are rendered on the workers; the
 //! collector writes the bytes in input order.
@@ -8,10 +9,12 @@ use std::io::Write;
 
 use cpgisle_core::detect::ScoreTrack;
 
-/// Append the bedGraph lines of one contig's track to `out`.
-pub fn render_track(chrom: &str, track: &ScoreTrack, out: &mut Vec<u8>) {
+/// Append the bedGraph lines of one contig's track to `out`, values with
+/// `decimals` decimals.
+pub fn render_track(chrom: &str, track: &ScoreTrack, decimals: usize, out: &mut Vec<u8>) {
     let mut lines = Lines {
         chrom,
+        decimals,
         out,
         open: None,
         text: Vec::new(),
@@ -42,6 +45,7 @@ pub fn render_track(chrom: &str, track: &ScoreTrack, out: &mut Vec<u8>) {
 /// Run-length merging of printed values.
 struct Lines<'a> {
     chrom: &'a str,
+    decimals: usize,
     out: &'a mut Vec<u8>,
     /// The interval being extended.
     open: Option<(u64, u64)>,
@@ -58,7 +62,7 @@ impl Lines<'_> {
             return;
         }
         self.text.clear();
-        let _ = write!(self.text, "{value:.4}");
+        let _ = write!(self.text, "{value:.*}", self.decimals);
         match &mut self.open {
             Some((_, e)) if *e == start && self.text == self.open_text => *e = end,
             _ => {
@@ -85,7 +89,7 @@ mod tests {
 
     fn render(t: &ScoreTrack) -> String {
         let mut out = Vec::new();
-        render_track("chr1", t, &mut out);
+        render_track("chr1", t, 4, &mut out);
         String::from_utf8(out).unwrap()
     }
 
@@ -105,6 +109,18 @@ mod tests {
         chr1	20	25	0.5000
         chr1	25	26	1.0000
         ");
+    }
+
+    #[test]
+    fn decimals_set_the_merging() {
+        let run = |start, end, value| TrackRun { start, end, value };
+        let t = ScoreTrack::Runs(vec![run(0, 1, 0.5), run(1, 2, 0.501), run(2, 3, 0.51)]);
+        let mut out = Vec::new();
+        render_track("c", &t, 2, &mut out);
+        assert_eq!(
+            String::from_utf8(out).unwrap(),
+            "c\t0\t2\t0.50\nc\t2\t3\t0.51\n"
+        );
     }
 
     #[test]

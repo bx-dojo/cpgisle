@@ -201,6 +201,8 @@ impl AlgorithmParams {
 pub struct TrackOutput {
     /// File (`.gz`/`.bgz`: bgzip), or stdout (`None`, `-`).
     pub path: Option<PathBuf>,
+    /// Decimals of the values.
+    pub decimals: u8,
     /// The `track type=bedGraph` line to write first (`--track-line`).
     pub track_line: Option<String>,
 }
@@ -306,6 +308,7 @@ impl RunConfig {
         let track = match alg {
             DetectAlgorithm::Hmm(a) => a.hmm.track.as_ref().map(|p| TrackOutput {
                 path: output_path(Some(p)),
+                decimals: a.hmm.track_decimals,
                 track_line: c.output.track_line.then(|| {
                     "track type=bedGraph name=\"cpgisle_hmm\" \
                      description=\"P(CpG island), cpgisle hmm\""
@@ -1072,6 +1075,7 @@ fn hmm_params(a: &HmmArgs, formula: ObsExpFormula) -> AlgorithmParams {
             min_obs_exp: t.min_obs_exp,
             formula,
             track: h.track.is_some(),
+            track_decimals: h.track_decimals,
             ..HmmParams::default()
         }),
         model_file: h.params.clone(),

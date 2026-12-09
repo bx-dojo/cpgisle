@@ -663,10 +663,15 @@ pub struct HmmOpts {
     #[arg(long, value_name = "BP", default_value_t = 1000)]
     pub break_n: u64,
 
-    /// Write the posterior probability of the island state (4 decimals) as
-    /// bedGraph to this file (`.gz`/`.bgz`: bgzip), with either decoding.
+    /// Write the posterior probability of the island state as bedGraph to
+    /// this file (`.gz`/`.bgz`: bgzip), with either decoding.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     pub track: Option<PathBuf>,
+
+    /// Decimals of the --track values (1–4); touching bases with equal
+    /// rounded values share one bedGraph line.
+    #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4), requires = "track", help_heading = "Output")]
+    pub track_decimals: u8,
 }
 
 /// Options shared by every `detect` algorithm.

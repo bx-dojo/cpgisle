@@ -1500,7 +1500,7 @@ fn hmm_track_is_identical_across_threads_and_chunk_sizes() {
         assert_eq!(s, end, "{line}");
         assert!(s < e);
         let v: f64 = f[3].parse().unwrap();
-        assert!((0.0..=1.0).contains(&v) && f[3].len() == 6, "{line}");
+        assert!((0.0..=1.0).contains(&v) && f[3].len() == 4, "{line}");
         end = e;
     }
     assert_eq!(end, 60_000);

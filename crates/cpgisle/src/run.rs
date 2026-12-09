@@ -508,7 +508,7 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
     let worker = Worker {
         source: job.source,
         opts: job.opts,
-        render_track: job.track.is_some(),
+        render_track: job.track.map(|t| usize::from(t.decimals)),
     };
     let required = match job.source {
         IslandSource::Given { contigs, .. } => contigs,
@@ -836,8 +836,9 @@ enum IslandSource<'a> {
 struct Worker<'a> {
     source: IslandSource<'a>,
     opts: PipelineOptions,
-    /// Render the detector's score track (`--track`).
-    render_track: bool,
+    /// Render the detector's score track with this many decimals
+    /// (`--track`).
+    render_track: Option<usize>,
 }
 
 impl Worker<'_> {
@@ -867,10 +868,10 @@ impl Worker<'_> {
             }
         };
         let mut result = result.with_context(|| format!("processing contig {}", contig.name))?;
-        let track_text = self.render_track.then(|| {
+        let track_text = self.render_track.map(|decimals| {
             let mut out = Vec::new();
             if let Some(t) = result.track.take() {
-                render_track(&contig.name, &t, &mut out);
+                render_track(&contig.name, &t, decimals, &mut out);
             }
             out
         });

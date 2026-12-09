@@ -75,9 +75,8 @@ pub const DEFAULT_BACKGROUND_LENGTH: f64 = 100_000.0;
 /// summation order of island scores does not depend on `--chunk-size`.
 pub const GRID: usize = 1 << 16;
 
-/// Track values are rounded to this many steps per unit (4 decimals, the
-/// printed precision of bedGraph output).
-const TRACK_SCALE: f64 = 10_000.0;
+/// Default number of decimals of track values (`--track-decimals`).
+pub const DEFAULT_TRACK_DECIMALS: u8 = 2;
 
 const ISLAND: usize = 0;
 const BACKGROUND: usize = 1;
@@ -235,9 +234,12 @@ pub struct HmmParams {
     pub min_obs_exp: f64,
     /// Obs/exp formula of the filter.
     pub formula: ObsExpFormula,
-    /// Also produce the posterior track ([`ScoreTrack::Runs`], values
-    /// rounded to 4 decimals), whatever the decoding.
+    /// Also produce the posterior track ([`ScoreTrack::Runs`]), whatever
+    /// the decoding.
     pub track: bool,
+    /// Track values are rounded to this many decimals (1–4), and touching
+    /// positions with equal rounded values form one run.
+    pub track_decimals: u8,
 }
 
 impl Default for HmmParams {
@@ -252,6 +254,7 @@ impl Default for HmmParams {
             min_obs_exp: 0.0,
             formula: ObsExpFormula::Ggf,
             track: false,
+            track_decimals: DEFAULT_TRACK_DECIMALS,
         }
     }
 }
@@ -281,6 +284,12 @@ impl HmmDetector {
             return Err(CoreError::InvalidParameter(format!(
                 "minimum GC fraction must be within [0, 1], got {}",
                 params.min_gc
+            )));
+        }
+        if !(1..=4).contains(&params.track_decimals) {
+            return Err(CoreError::InvalidParameter(format!(
+                "track decimals must be within 1–4, got {}",
+                params.track_decimals
             )));
         }
         if params.min_obs_exp.is_nan() || params.min_obs_exp < 0.0 {
@@ -323,8 +332,14 @@ impl HmmDetector {
         let p = &self.params;
         let viterbi = || self.m.viterbi(seq, seg.clone());
         let posterior = || {
-            self.m
-                .posterior(seq, seg.clone(), GRID, p.min_post, parallel)
+            self.m.posterior(
+                seq,
+                seg.clone(),
+                GRID,
+                p.min_post,
+                track_scale(p.track_decimals),
+                parallel,
+            )
         };
         let (islands, post) = match (p.decode, p.track) {
             (Decode::Viterbi, false) => (viterbi(), None),
@@ -556,6 +571,27 @@ const CODE: [u8; 256] = {
     t
 };
 
+/// Forward and backward vectors are not normalized at every position;
+/// instead both components are multiplied by `2^RESCALE` when their sum
+/// drops below `2^-RESCALE`. Scaling by a power of two is exact, the
+/// posterior and the expected counts are ratios (unaffected), and the
+/// log-likelihood subtracts the rescales.
+const RESCALE: i32 = 256;
+/// `2^-RESCALE`.
+const TINY: f64 = f64::from_bits(((1023 - RESCALE) as u64) << 52);
+/// `2^RESCALE`.
+const HUGE: f64 = f64::from_bits(((1023 + RESCALE) as u64) << 52);
+
+/// `v`, rescaled if its sum is below [`TINY`], and whether it was.
+#[inline]
+fn rescaled(v: [f64; 2]) -> ([f64; 2], bool) {
+    if v[0] + v[1] < TINY {
+        ([v[0] * HUGE, v[1] * HUGE], true)
+    } else {
+        (v, false)
+    }
+}
+
 /// Index of the dinucleotide ending at `i` (`5 · prev + cur`, with 4 for
 /// `N` or a missing previous base).
 #[inline]
@@ -677,38 +713,30 @@ impl Compiled {
         islands
     }
 
-    /// Normalized forward vector at the first position of a segment, and
-    /// its normalizer.
+    /// Forward vector at the first position of a segment.
     #[inline]
-    fn forward_init(&self, p: usize) -> ([f64; 2], f64) {
-        let g0 = self.init[0] * self.em[0][p];
-        let g1 = self.init[1] * self.em[1][p];
-        let s = g0 + g1;
-        ([g0 / s, g1 / s], s)
+    fn forward_init(&self, p: usize) -> [f64; 2] {
+        rescaled([self.init[0] * self.em[0][p], self.init[1] * self.em[1][p]]).0
     }
 
-    /// Normalized forward vector after `f`, at a position with dinucleotide
-    /// `p`, and its normalizer.
+    /// Forward vector after `f`, at a position with dinucleotide `p`, and
+    /// whether it was rescaled.
     #[inline]
-    fn forward_step(&self, f: [f64; 2], p: usize) -> ([f64; 2], f64) {
+    fn forward_step(&self, f: [f64; 2], p: usize) -> ([f64; 2], bool) {
         let t = &self.t;
-        let g0 = self.em[0][p] * (f[0] * t[0][0] + f[1] * t[1][0]);
-        let g1 = self.em[1][p] * (f[0] * t[0][1] + f[1] * t[1][1]);
-        let s = g0 + g1;
-        ([g0 / s, g1 / s], s)
+        rescaled([
+            self.em[0][p] * (f[0] * t[0][0] + f[1] * t[1][0]),
+            self.em[1][p] * (f[0] * t[0][1] + f[1] * t[1][1]),
+        ])
     }
 
-    /// Normalized backward vector before `b`, whose position has
-    /// dinucleotide `p`.
+    /// Backward vector before `b`, whose position has dinucleotide `p`.
     #[inline]
     fn backward_step(&self, b: [f64; 2], p: usize) -> [f64; 2] {
         let t = &self.t;
         let h0 = self.em[0][p] * b[0];
         let h1 = self.em[1][p] * b[1];
-        let b0 = t[0][0] * h0 + t[0][1] * h1;
-        let b1 = t[1][0] * h0 + t[1][1] * h1;
-        let s = b0 + b1;
-        [b0 / s, b1 / s]
+        rescaled([t[0][0] * h0 + t[0][1] * h1, t[1][0] * h0 + t[1][1] * h1]).0
     }
 
     /// Forward vectors at the end of every block, and the log-likelihood.
@@ -719,17 +747,20 @@ impl Compiled {
         blocks: &[Range<usize>],
     ) -> (Vec<[f64; 2]>, f64) {
         let mut out = Vec::with_capacity(blocks.len());
-        let (mut f, c) = self.forward_init(pair(seq, seg.start));
-        let mut log_likelihood = c.ln();
+        let mut f = self.forward_init(pair(seq, seg.start));
+        let mut rescales = 0u64;
         for (k, b) in blocks.iter().enumerate() {
             let from = if k == 0 { b.start + 1 } else { b.start };
             for i in from..b.end {
-                let (g, c) = self.forward_step(f, pair(seq, i));
+                let (g, r) = self.forward_step(f, pair(seq, i));
                 f = g;
-                log_likelihood += c.ln();
+                rescales += u64::from(r);
             }
             out.push(f);
         }
+        #[allow(clippy::cast_precision_loss)] // far below 2^52 rescales
+        let log_likelihood =
+            (f[0] + f[1]).ln() - rescales as f64 * f64::from(RESCALE) * std::f64::consts::LN_2;
         (out, log_likelihood)
     }
 
@@ -741,7 +772,7 @@ impl Compiled {
         blocks: &[Range<usize>],
     ) -> Vec<[f64; 2]> {
         let mut out = vec![[0.0; 2]; blocks.len()];
-        let mut b = [0.5, 0.5];
+        let mut b = [1.0, 1.0];
         let mut i = seg.end - 1;
         for k in (0..blocks.len()).rev() {
             while i >= blocks[k].end {
@@ -792,7 +823,7 @@ impl Compiled {
         let r = blocks[k].clone();
         fs.clear();
         let mut f = if k == 0 {
-            self.forward_init(pair(seq, r.start)).0
+            self.forward_init(pair(seq, r.start))
         } else {
             self.forward_step(cp.fwd[k - 1], pair(seq, r.start)).0
         };
@@ -825,6 +856,7 @@ impl Compiled {
         seg: Range<usize>,
         grid: usize,
         min_post: f64,
+        scale: f64,
         parallel: bool,
     ) -> Posterior {
         if seg.is_empty() {
@@ -843,7 +875,7 @@ impl Compiled {
                 let fi = f[0] * b[0];
                 post[i - r.start] = fi / (fi + f[1] * b[1]);
             });
-            scan(r.start, &post, min_post)
+            scan(r.start, &post, min_post, scale)
         };
         let parts: Vec<Posterior> = if parallel {
             (0..blocks.len()).into_par_iter().map(one).collect()
@@ -945,7 +977,7 @@ impl Compiled {
 /// Islands (runs of posterior `≥ min_post`, with their posterior sums) and
 /// track runs (posterior rounded to 4 decimals) of one block starting at
 /// `start`.
-fn scan(start: usize, post: &[f64], min_post: f64) -> Posterior {
+fn scan(start: usize, post: &[f64], min_post: f64, scale: f64) -> Posterior {
     let mut out = Posterior::default();
     let mut open: Option<(usize, f64)> = None;
     let mut run: Option<(usize, u16)> = None;
@@ -956,12 +988,12 @@ fn scan(start: usize, post: &[f64], min_post: f64) -> Posterior {
         } else if let Some((s, sum)) = open.take() {
             out.islands.push((s, i, sum));
         }
-        let q = quantize(p);
+        let q = quantize(p, scale);
         match run {
             Some((_, v)) if v == q => {}
             _ => {
                 if let Some((s, v)) = run.replace((i, q)) {
-                    out.runs.push(track_run(s, i, v));
+                    out.runs.push(track_run(s, i, v, scale));
                 }
             }
         }
@@ -971,25 +1003,29 @@ fn scan(start: usize, post: &[f64], min_post: f64) -> Posterior {
         out.islands.push((s, end, sum));
     }
     if let Some((s, v)) = run {
-        out.runs.push(track_run(s, end, v));
+        out.runs.push(track_run(s, end, v, scale));
     }
     out
 }
 
-/// A probability in steps of `1 / TRACK_SCALE`, rounded half away from
-/// zero.
-#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 ≤ p ≤ 1
-fn quantize(p: f64) -> u16 {
-    (p * TRACK_SCALE).round() as u16
+/// Steps per unit of a track with `decimals` decimals.
+fn track_scale(decimals: u8) -> f64 {
+    10f64.powi(i32::from(decimals))
 }
 
-/// A track run with a value of `q / TRACK_SCALE`.
-#[allow(clippy::cast_possible_truncation)] // printed with 4 decimals: f32 is exact enough
-fn track_run(start: usize, end: usize, q: u16) -> TrackRun {
+/// A probability in steps of `1 / scale`, rounded half away from zero.
+#[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)] // 0 ≤ p ≤ 1, scale ≤ 1e4
+fn quantize(p: f64, scale: f64) -> u16 {
+    (p * scale).round() as u16
+}
+
+/// A track run with a value of `q / scale`.
+#[allow(clippy::cast_possible_truncation)] // printed with ≤ 4 decimals: f32 is exact enough
+fn track_run(start: usize, end: usize, q: u16, scale: f64) -> TrackRun {
     TrackRun {
         start: start as u64,
         end: end as u64,
-        value: (f64::from(q) / TRACK_SCALE) as f32,
+        value: (f64::from(q) / scale) as f32,
     }
 }
 
@@ -1276,8 +1312,8 @@ mod tests {
         fn posterior_is_identical_for_every_grid(seq in mosaic(), grid in 1usize..50, min_post in 0.05f64..1.0, parallel in any::<bool>()) {
             let c = Compiled::new(&small_model(30.0, 200.0));
             let seg = 0..seq.len();
-            let whole = c.posterior(&seq, seg.clone(), usize::MAX, min_post, false);
-            let split = c.posterior(&seq, seg.clone(), grid, min_post, parallel);
+            let whole = c.posterior(&seq, seg.clone(), usize::MAX, min_post, 1e4, false);
+            let split = c.posterior(&seq, seg.clone(), grid, min_post, 1e4, parallel);
             prop_assert_eq!(format!("{:?}", split.runs), format!("{:?}", whole.runs));
             // Island sums are added block by block: equal up to rounding.
             prop_assert_eq!(split.islands.len(), whole.islands.len());
@@ -1286,7 +1322,7 @@ mod tests {
                 prop_assert!((a.2 - b.2).abs() < 1e-9);
             }
             // Same grid: bit-identical either way.
-            let again = c.posterior(&seq, seg, grid, min_post, !parallel);
+            let again = c.posterior(&seq, seg, grid, min_post, 1e4, !parallel);
             prop_assert_eq!(format!("{:?}", again.islands), format!("{:?}", split.islands));
             let covered: u64 = whole.runs.iter().map(|r| r.end - r.start).sum();
             prop_assert_eq!(covered, seq.len() as u64);
