@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>cpgisle web</title>
+  <meta name="description" content="CpG island detection in the browser: UCSC, Gardiner-Garden & Frommer, Takai & Jones, CpGcluster and HMM. Files stay on your computer.">
+  <link rel="stylesheet" href="style.css">
+  <script type="module" src="app.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-row">
+      <a class="brand" href="../">cpgisle <span class="tag">web</span></a>
+      <nav>
+        <a href="../docs/USAGE.html">Guide</a>
+        <a href="../docs/ALGORITHMS.html">Algorithms</a>
+        <a href="https://github.com/bx-dojo/cpgisle">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <p class="lede">
+      CpG island detection in your browser, with the same command line and the
+      same output as the <a href="../">cpgisle</a> command-line tool.
+      <strong>Your files are not uploaded</strong>: everything runs on this
+      computer, in WebAssembly.
+    </p>
+
+    <section class="card" id="files-card">
+      <h2><span class="step">1</span> Files</h2>
+      <div id="drop" class="drop" tabindex="0">
+        <p><strong>Drop files here</strong> or <label class="link">choose files<input id="file-input" type="file" multiple hidden></label></p>
+        <p class="hint">FASTA (plain, gzip, bgzip, bzip2) or 2bit; for <code>annotate</code> also an island BED and chrom sizes.</p>
+      </div>
+      <div class="row gap">
+        <button type="button" id="paste-toggle" class="secondary">Paste a sequence</button>
+        <button type="button" id="example" class="secondary">Load an example</button>
+      </div>
+      <div id="paste" class="paste" hidden>
+        <label for="paste-text">FASTA text (a bare sequence gets the name <code>pasted</code>)</label>
+        <textarea id="paste-text" rows="6" spellcheck="false" placeholder=">my_sequence&#10;ACGT…"></textarea>
+        <div class="row gap">
+          <input id="paste-name" type="text" value="pasted.fa" aria-label="File name">
+          <button type="button" id="paste-add">Add as file</button>
+        </div>
+      </div>
+      <ul id="file-list" class="file-list"></ul>
+    </section>
+
+    <section class="card" id="method-card">
+      <h2><span class="step">2</span> Method and options</h2>
+      <div id="commands" class="tabs" role="tablist"></div>
+      <p id="about" class="about"></p>
+      <details id="refs" class="refs"><summary>References</summary><pre id="refs-text"></pre></details>
+      <form id="form" autocomplete="off"></form>
+    </section>
+
+    <section class="card" id="run-card">
+      <h2><span class="step">3</span> Command</h2>
+      <p class="hint">The equivalent command line. You can edit it; a run uses what is written here.</p>
+      <div class="cmd">
+        <span class="prompt">$</span>
+        <textarea id="cmdline" rows="2" spellcheck="false" aria-label="Command line"></textarea>
+      </div>
+      <div class="row gap">
+        <button type="button" id="run" class="primary" disabled>Loading…</button>
+        <button type="button" id="stop" class="secondary" hidden>Stop</button>
+        <button type="button" id="copy" class="secondary">Copy command</button>
+        <span id="status" class="status" aria-live="polite"></span>
+      </div>
+      <div id="progress" class="progress" hidden><div></div></div>
+    </section>
+
+    <section class="card" id="results" hidden>
+      <h2><span class="step">4</span> Results</h2>
+      <div id="error" class="error" hidden></div>
+      <pre id="text-out" class="text-out" hidden></pre>
+      <div id="summary" class="summary"></div>
+      <div id="downloads" class="downloads"></div>
+      <ul id="messages" class="messages"></ul>
+      <div id="view" hidden>
+        <div class="row gap wrap-row">
+          <label>Contig <select id="contig"></select></label>
+          <span id="zoom-info" class="hint"></span>
+          <button type="button" id="zoom-reset" class="secondary small">Whole contig</button>
+        </div>
+        <div class="plot-box">
+          <canvas id="plot" height="260"></canvas>
+          <div id="tip" class="tip" hidden></div>
+        </div>
+        <p class="hint">Drag across the plot to zoom; double-click to see the whole contig. GC fraction and obs/exp in up to 1000 bins per contig.</p>
+        <div class="row gap wrap-row">
+          <span>Show</span>
+          <span id="kinds" class="chips"></span>
+          <label><input type="checkbox" id="all-contigs"> all contigs</label>
+        </div>
+        <div class="table-box">
+          <table id="table">
+            <thead><tr>
+              <th>id</th><th>contig</th><th class="num">start</th><th class="num">end</th><th>kind</th><th>side</th>
+              <th class="num">length</th><th class="num">CpG</th><th class="num">GC</th><th class="num">obs/exp</th><th class="num">score</th><th class="num">p</th>
+            </tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="row gap">
+          <button type="button" id="prev" class="secondary small">‹ Previous</button>
+          <span id="page" class="hint"></span>
+          <button type="button" id="next" class="secondary small">Next ›</button>
+        </div>
+        <p class="hint">Coordinates are 0-based and half-open, as in BED. Click a row to show it in the plot.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap foot">
+    <span id="version"></span> · MIT license · <a href="../citing.html">Citing</a>
+  </footer>
+</body>
+</html>

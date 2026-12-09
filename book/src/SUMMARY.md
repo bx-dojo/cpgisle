@@ -5,6 +5,7 @@
 # User guide
 
 - [Using cpgisle](docs/USAGE.md)
+- [Web app](web.md)
 - [Algorithms](docs/ALGORITHMS.md)
 - [Benchmarks](docs/BENCHMARKS.md)
 - [Citing](citing.md)

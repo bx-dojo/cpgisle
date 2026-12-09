@@ -295,6 +295,7 @@ dependencies = [
  "clap",
  "cpgisle-core",
  "cpgisle-io",
+ "cpgisle-web",
  "crossbeam-channel",
  "indicatif",
  "insta",
@@ -335,6 +336,20 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+]
+
+[[package]]
+name = "cpgisle-web"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "cpgisle",
+ "cpgisle-core",
+ "cpgisle-io",
+ "serde_json",
+ "tempfile",
+ "wasm-bindgen",
 ]
 
 [[package]]

@@ -503,14 +503,17 @@ macro_rules! thresholds {
         #[command(next_help_heading = "Thresholds")]
         #[allow(clippy::struct_field_names)] // `min_*` mirrors the option names
         pub struct $name {
+            /// `--min-length`. (`help` below is the help text.)
             #[arg(long, value_name = "BP", default_value_t = $len,
                           help = concat!("Island length must be ", $len_cmp, " this (bp)"))]
             pub min_length: u64,
 
+            /// `--min-gc`. (`help` below is the help text.)
             #[arg(long, value_name = "FRAC", default_value_t = $gc,
                           help = concat!("GC fraction (0–1) must be ", $gc_cmp, " this"))]
             pub min_gc: f64,
 
+            /// `--min-obs-exp`. (`help` below is the help text.)
             #[arg(long, value_name = "RATIO", default_value_t = $oe,
                           help = concat!("Observed/expected CpG ratio must be ", $oe_cmp, " this"))]
             pub min_obs_exp: f64,

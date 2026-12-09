@@ -54,19 +54,15 @@ jobs:
       - run: cargo check --workspace --all-targets
 
   site:
-    name: website
+    name: website and web app
     runs-on: ubuntu-latest
-    env:
-      # Same version as pages.yml.
-      MDBOOK_VERSION: v0.5.4
-      MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
     steps:
       - uses: actions/checkout@v4
-      - name: Install mdBook
-        run: |
-          f="mdbook-${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -sSfLO "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/$f"
-          echo "${MDBOOK_SHA256}  $f" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin" && tar xzf "$f" -C "$HOME/.local/bin"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - run: scripts/build_site.sh   # build + internal link check
+      - uses: ./.github/actions/site-tools
+      - run: cargo clippy -p cpgisle-web --target wasm32-unknown-unknown -- -D warnings
+      - run: scripts/build_web.sh
+      - run: cargo build --release -p cpgisle
+      # The wasm build against the CLI, byte for byte (Node).
+      - run: node crates/cpgisle-web/tests/smoke.mjs target/web target/release/cpgisle
+      # The website with the app under app/; internal link check.
+      - run: scripts/build_site.sh

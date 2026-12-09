@@ -1,6 +1,7 @@
 name: Pages
 
-# Builds the project website (mdBook, book/) and deploys it to GitHub Pages
+# Builds the project website (mdBook, book/) with the web app (app/,
+# DESIGN §16) and deploys it to GitHub Pages
 # whenever main changes, so the site always describes the latest release.
 # Repository setting needed once: Settings → Pages → Source: GitHub Actions.
 on:
@@ -17,22 +18,13 @@ concurrency:
   group: pages
   cancel-in-progress: false
 
-env:
-  MDBOOK_VERSION: v0.5.4
-  MDBOOK_SHA256: 3f28de05dafca9d0f2eab99c662116b0e37b89b1d96a08f8f430b9eeae958cd7
-
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Install mdBook
-        run: |
-          f="mdbook-${MDBOOK_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          curl -sSfLO "https://github.com/rust-lang/mdBook/releases/download/${MDBOOK_VERSION}/$f"
-          echo "${MDBOOK_SHA256}  $f" | sha256sum -c -
-          mkdir -p "$HOME/.local/bin" && tar xzf "$f" -C "$HOME/.local/bin"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - uses: ./.github/actions/site-tools
+      - run: scripts/build_web.sh
       - run: scripts/build_site.sh
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

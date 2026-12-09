@@ -15,17 +15,19 @@
 //! the published description; its layout is an assumption verified
 //! black-box against `faToTwoBit` (ALGORITHMS §7).
 //!
-//! Contigs are read on demand ([`RandomAccess::read`]), each with its own file
-//! handle, so workers can read in parallel. N blocks become `N`; soft-masked
+//! Contigs are read on demand ([`RandomAccess::read`]), each with its own
+//! stream from the [`ByteSource`] (a file, or e.g. a browser `File` in
+//! `cpgisle-web`), so workers can read in parallel. N blocks become `N`; soft-masked
 //! blocks become lowercase, so `--mask soft` applies exactly as for FASTA.
 
-use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use cpgisle_core::seq::{MaskPolicy, NormalizeReport, normalize};
 
-use super::{Contig, ContigInfo, RandomAccess, RawContig, load_pieces};
+use super::{
+    ByteSource, Contig, ContigInfo, PathSource, RandomAccess, RawContig, ReadSeek, load_pieces,
+};
 use crate::error::IoError;
 
 /// 2bit signature.
@@ -51,7 +53,7 @@ const DECODE: [[u8; 4]; 256] = {
 #[derive(Debug)]
 pub struct TwoBitFile {
     input: String,
-    path: PathBuf,
+    source: Box<dyn ByteSource>,
     big_endian: bool,
     contigs: Vec<ContigInfo>,
     offsets: Vec<u64>,
@@ -96,16 +98,25 @@ impl TwoBitFile {
     /// If the file cannot be read, is not 2bit, has an unknown version, or is
     /// truncated or inconsistent.
     pub fn open(path: &Path) -> Result<Self, IoError> {
-        let input = path.display().to_string();
+        Self::from_source(Box::new(PathSource::new(path)))
+    }
+
+    /// Read the index and sequence lengths of a 2bit file from any
+    /// re-openable byte source.
+    ///
+    /// # Errors
+    /// As [`Self::open`].
+    pub fn from_source(source: Box<dyn ByteSource>) -> Result<Self, IoError> {
+        let input = source.name().to_owned();
         let parse = |msg: String| IoError::Parse {
             input: input.clone(),
             msg,
         };
-        let file = File::open(path).map_err(|source| IoError::Open {
+        let file = source.open().map_err(|e| IoError::Open {
             path: input.clone(),
-            source,
+            source: e,
         })?;
-        let file_len = file.metadata()?.len();
+        let file_len = source.size()?;
         let mut r = BufReader::new(file);
         let mut sig = [0; 4];
         r.read_exact(&mut sig)
@@ -170,7 +181,7 @@ impl TwoBitFile {
         }
         Ok(Self {
             input,
-            path: path.to_owned(),
+            source,
             big_endian,
             contigs,
             offsets,
@@ -223,8 +234,8 @@ impl TwoBitFile {
         }
     }
 
-    fn open_file(&self) -> Result<File, IoError> {
-        File::open(&self.path).map_err(|source| IoError::Open {
+    fn open_file(&self) -> Result<Box<dyn ReadSeek>, IoError> {
+        self.source.open().map_err(|source| IoError::Open {
             path: self.input.clone(),
             source,
         })
