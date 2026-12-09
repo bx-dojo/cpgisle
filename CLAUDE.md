@@ -56,6 +56,8 @@ EMBOSS_BIN=… scripts/validate_window.sh [CHROM]  # M3: ggf/takai-jones vs EMBO
 scripts/validate_flanks.sh                   # M4: annotate flanks vs the bedtools recipe (hg38)
 scripts/validate_formats.sh                  # M5: FASTA/bgzip/2bit identical, tabix, profile vs Python (hg38)
 scripts/validate_chunking.sh                 # M6: identical output for every --chunk-size, scaling (hg38)
+scripts/validate_hmm.sh                      # M7: planted-island simulations, HMM on hg38, track → bigWig
+scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BED; score_islands.py scores calls
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 ```
 
@@ -66,7 +68,8 @@ scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak
   (exact per-detector reconciliation, `rayon` on the caller's pool).
   **No file I/O, no clap.**
 - `crates/cpgisle-io` — format sniffing, readers (FASTA/gz/…, indexed FASTA,
-  2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph).
+  2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph), HMM
+  parameter files (TOML).
 - `crates/cpgisle` — binary: CLI, config validation, threaded runner
   (reader → bounded channel → rayon workers → ordered collector).
 - Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. Never reverse.

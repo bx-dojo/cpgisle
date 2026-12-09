@@ -9,6 +9,7 @@ pub mod gff3;
 pub mod json;
 pub mod profile;
 pub mod stats;
+pub mod track;
 pub mod tsv;
 pub mod ucsc;
 

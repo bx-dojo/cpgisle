@@ -49,6 +49,94 @@ pub enum Command {
     /// as TSV or bedGraph.
     #[command(arg_required_else_help = true)]
     Profile(Box<ProfileArgs>),
+    /// Fit `detect hmm` parameters: counts inside and outside known islands,
+    /// or Baum–Welch; writes a TOML parameter file.
+    #[command(name = "hmm-fit", arg_required_else_help = true)]
+    HmmFit(Box<HmmFitArgs>),
+}
+
+/// `cpgisle hmm-fit`.
+#[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("method")
+        .required(true)
+        .args(["islands", "baum_welch"])
+))]
+pub struct HmmFitArgs {
+    /// Genome sequence.
+    #[arg(long, value_name = "SEQ", help_heading = "Input")]
+    pub genome: PathBuf,
+
+    /// Supervised fit: island BED file (`chrom start end`, further columns
+    /// ignored); positions inside are the island state.
+    #[arg(long, value_name = "BED", help_heading = "Input")]
+    pub islands: Option<PathBuf>,
+
+    /// Unsupervised fit: Baum–Welch (expectation–maximization), reading the
+    /// genome once per iteration.
+    #[arg(long, help_heading = "Fitting")]
+    pub baum_welch: bool,
+
+    /// Baum–Welch: starting parameters [default: embedded parameters].
+    #[arg(
+        long,
+        value_name = "TOML",
+        conflicts_with = "islands",
+        help_heading = "Fitting"
+    )]
+    pub params: Option<PathBuf>,
+
+    /// Baum–Welch: maximum number of iterations.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 100,
+        conflicts_with = "islands",
+        help_heading = "Fitting"
+    )]
+    pub max_iterations: u32,
+
+    /// Baum–Welch: stop when the log-likelihood improves by less than this
+    /// per base (natural log).
+    #[arg(
+        long,
+        value_name = "X",
+        default_value_t = 1e-7,
+        conflicts_with = "islands",
+        help_heading = "Fitting"
+    )]
+    pub tolerance: f64,
+
+    /// Added to every dinucleotide and transition count.
+    #[arg(
+        long,
+        value_name = "X",
+        default_value_t = 1.0,
+        help_heading = "Fitting"
+    )]
+    pub pseudocount: f64,
+
+    /// Split the sequence at runs of N longer than this (bp), as in
+    /// `detect hmm`.
+    #[arg(
+        long,
+        value_name = "BP",
+        default_value_t = 1000,
+        help_heading = "Fitting"
+    )]
+    pub break_n: u64,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Parameter file to write (`-` = stdout) [default: stdout].
+    #[arg(short, long, value_name = "PATH|-", help_heading = "Output")]
+    pub output: Option<PathBuf>,
+
+    /// Threading and chunking.
+    #[command(flatten)]
+    pub performance: PerformanceOpts,
 }
 
 /// `cpgisle profile`.
@@ -263,7 +351,8 @@ pub enum DetectAlgorithm {
     /// distance form clusters, kept if p < 1e-5.
     #[command(arg_required_else_help = true)]
     Cpgcluster(Box<CpgclusterArgs>),
-    /// Two-state hidden Markov model (planned for M7).
+    /// Two-state hidden Markov model (Durbin et al. 1998, Table 3.1):
+    /// islands from the Viterbi path or the posterior probability.
     #[command(arg_required_else_help = true)]
     Hmm(Box<HmmArgs>),
 }
@@ -385,6 +474,17 @@ thresholds!(
     0.55,
     "at least",
     0.65,
+    "at least"
+);
+
+thresholds!(
+    HmmThresholds,
+    "hmm",
+    0,
+    "at least",
+    0.0,
+    "at least",
+    0.0,
     "at least"
 );
 
@@ -530,6 +630,10 @@ pub struct CpgclusterOpts {
 /// `cpgisle detect hmm`.
 #[derive(Debug, Args)]
 pub struct HmmArgs {
+    /// Optional filters (0 = none).
+    #[command(flatten)]
+    pub thresholds: HmmThresholds,
+
     /// Model and decoding options.
     #[command(flatten)]
     pub hmm: HmmOpts,
@@ -559,9 +663,15 @@ pub struct HmmOpts {
     #[arg(long, value_name = "BP", default_value_t = 1000)]
     pub break_n: u64,
 
-    /// Write the per-base score track as bedGraph to this file.
+    /// Write the posterior probability of the island state as bedGraph to
+    /// this file (`.gz`/`.bgz`: bgzip), with either decoding.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     pub track: Option<PathBuf>,
+
+    /// Decimals of the --track values (1–4); touching bases with equal
+    /// rounded values share one bedGraph line.
+    #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4), requires = "track", help_heading = "Output")]
+    pub track_decimals: u8,
 }
 
 /// Options shared by every `detect` algorithm.
@@ -695,7 +805,8 @@ pub struct OutputOpts {
     #[arg(long)]
     pub no_header: bool,
 
-    /// Write a UCSC `track` line at the top of BED output.
+    /// Write a UCSC `track` line at the top of BED output (and of the
+    /// `detect hmm --track` bedGraph).
     #[arg(long)]
     pub track_line: bool,
 }

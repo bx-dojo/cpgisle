@@ -49,7 +49,7 @@ Full details: `docs/DESIGN.md`, `docs/ALGORITHMS.md`.
 5. ~~**GFF3 types**~~ — **resolved 2026-12-08:** custom types with a `Note` (DESIGN §10.4).
 6. **Overlapping flank attribution** (default: merge + list parents; optional midpoint split).
 7. **N bases and length** — count N in length (default, UCSC-like) or offer exclusion.
-8. **HMM default transition lengths** — tune in M7.
+8. ~~**HMM default transition lengths**~~ — **resolved 2026-12-09 (M7):** mean island 300 bp, background 30 000 bp, chosen on planted-island simulations (ALGORITHMS §4.1).
 9. ~~**Environment**~~ — **resolved 2026-11-29:** the implementation environment has network access; crates.io fetches and validation downloads run there.
 
 ## 5. Where to start

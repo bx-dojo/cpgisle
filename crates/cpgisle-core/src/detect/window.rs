@@ -613,7 +613,7 @@ impl Detector for TakaiJonesDetector {
     }
 
     /// Steps 1–5 are scanned in parallel pieces and reconciled exactly
-    /// ([`TakaiJonesDetector::steps_chunked`]); joining (step 6) runs over
+    /// (`TakaiJonesDetector::steps_chunked`); joining (step 6) runs over
     /// the reconciled islands.
     fn detect_chunked(
         &self,

@@ -146,15 +146,19 @@ wall-time improvement on hg38 at ≥ 8 threads.
 ---
 
 ## M7 — HMM
-- [ ] Two-state Durbin-style model, embedded default parameters (verified)
-- [ ] Viterbi with compact backpointers
-- [ ] Posterior decoding (checkpointed or chunked), `ScoreTrack` → `--track` bedGraph
-- [ ] TOML parameter files; (opt) `hmm-fit` supervised fitting from an island BED
-- [ ] Simulation harness (planted islands) + sensitivity/specificity report
-- [ ] (stretch) Baum–Welch; Wu & Irizarry model scoping document
+- [x] Two-state Durbin-style model, embedded default parameters (verified: Table 3.1 against four reproductions; mean lengths 300 / 30 000 bp chosen by simulation)
+- [x] Viterbi with compact backpointers (2 bits per base)
+- [x] Posterior decoding (checkpointed on a fixed grid, blocks in parallel, identical for every chunk size), `ScoreTrack::Runs` → `--track` bedGraph (`--track-decimals`, default 2)
+- [x] TOML parameter files; `hmm-fit` supervised fitting from an island BED
+- [x] Simulation harness (planted islands: Markov-chain and real-sequence genomes) + sensitivity/specificity report for every detector
+- [x] (stretch) Baum–Welch (`hmm-fit --baum-welch`); Wu & Irizarry model scoping document (`docs/WU_IRIZARRY_SCOPING.md`)
 
 **Acceptance:** simulation report committed; HMM runs on whole hg38 within memory
 bounds; tracks load in IGV/UCSC.
+**Met 2026-12-09:** `docs/validation/hmm_m7.md` (simulations, hg38 agreement
+with UCSC); hg38 Viterbi 2.96 s / 2.5 GB, posterior 8.7 s, at 16 threads;
+the hg38 posterior track passes UCSC `bedGraphToBigWig` (the bigWig was not
+opened in IGV by hand).
 
 ---
 

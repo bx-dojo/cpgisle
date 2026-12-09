@@ -66,7 +66,7 @@ pub fn process_contig(
     }
     Ok(ContigResult {
         features,
-        track: out.track,
+        track: out.track.map(|t| t.shifted(view.offset)),
     })
 }
 
