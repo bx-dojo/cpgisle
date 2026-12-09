@@ -10,6 +10,7 @@ use cpgisle_core::CoreError;
 use cpgisle_core::annotate::{ClusterParams, FlankParams, MergeParams};
 use cpgisle_core::detect::Detector;
 use cpgisle_core::detect::cpgcluster::{CpgclusterDetector, CpgclusterParams, StatsScope};
+use cpgisle_core::detect::hmm::{Decode, HmmDetector, HmmParams};
 use cpgisle_core::detect::ucsc::{SegmentMode, UcscDetector, UcscParams};
 use cpgisle_core::detect::window::{
     Comparison, Criteria, GgfDetector, GgfParams, TakaiJonesDetector, TakaiJonesParams,
@@ -24,8 +25,8 @@ use cpgisle_io::output::{OutputFormat, WriterOptions, kind_file_part};
 use regex::Regex;
 
 use crate::cli::{
-    self, AnnotateArgs, AnnotationOpts, CpgclusterArgs, DetectAlgorithm, GgfArgs, OutputOpts,
-    ProfileArgs, SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
+    self, AnnotateArgs, AnnotationOpts, CpgclusterArgs, DetectAlgorithm, GgfArgs, HmmArgs,
+    HmmFitArgs, OutputOpts, ProfileArgs, SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
 };
 
 /// Default `--chunk-size` (DESIGN §8.4, §11); also used by `stats` and
@@ -45,13 +46,6 @@ impl UsageError {
     fn conflict(msg: impl Into<String>) -> Self {
         Self {
             kind: ErrorKind::ArgumentConflict,
-            msg: msg.into(),
-        }
-    }
-
-    fn unsupported(msg: impl Into<String>) -> Self {
-        Self {
-            kind: ErrorKind::InvalidValue,
             msg: msg.into(),
         }
     }
@@ -90,6 +84,15 @@ pub enum AlgorithmParams {
     TakaiJones(TakaiJonesParams),
     /// `detect cpgcluster`.
     Cpgcluster(CpgclusterParams),
+    /// `detect hmm`. The model is read from `model_file` (if any) by the
+    /// runner ([`AlgorithmParams::with_model_file`]); until then
+    /// `params.model` is the embedded model.
+    Hmm {
+        /// Detector parameters.
+        params: Box<HmmParams>,
+        /// `--params`.
+        model_file: Option<PathBuf>,
+    },
 }
 
 impl AlgorithmParams {
@@ -100,7 +103,24 @@ impl AlgorithmParams {
             Self::Ggf(_) => "ggf",
             Self::TakaiJones(_) => "takai-jones",
             Self::Cpgcluster(_) => "cpgcluster",
+            Self::Hmm { .. } => "hmm",
         }
+    }
+
+    /// The parameters with the `hmm` model read from `--params`.
+    ///
+    /// # Errors
+    /// If the parameter file cannot be read or is invalid.
+    pub fn with_model_file(&self) -> Result<Self, cpgisle_io::IoError> {
+        let mut out = self.clone();
+        if let Self::Hmm {
+            params,
+            model_file: Some(path),
+        } = &mut out
+        {
+            params.model = cpgisle_io::hmm_params::read_params(path)?;
+        }
+        Ok(out)
     }
 
     /// Build the detector.
@@ -108,11 +128,12 @@ impl AlgorithmParams {
     /// # Errors
     /// If a parameter is out of range.
     pub fn detector(&self) -> Result<Box<dyn Detector>, CoreError> {
-        Ok(match *self {
-            Self::Ucsc(p) => Box::new(UcscDetector::new(p)?),
-            Self::Ggf(p) => Box::new(GgfDetector::new(p)?),
-            Self::TakaiJones(p) => Box::new(TakaiJonesDetector::new(p)?),
-            Self::Cpgcluster(p) => Box::new(CpgclusterDetector::new(p)?),
+        Ok(match self {
+            Self::Ucsc(p) => Box::new(UcscDetector::new(*p)?),
+            Self::Ggf(p) => Box::new(GgfDetector::new(*p)?),
+            Self::TakaiJones(p) => Box::new(TakaiJonesDetector::new(*p)?),
+            Self::Cpgcluster(p) => Box::new(CpgclusterDetector::new(*p)?),
+            Self::Hmm { params, .. } => Box::new(HmmDetector::new(**params)?),
         })
     }
 
@@ -155,8 +176,33 @@ impl AlgorithmParams {
                     StatsScope::Genome => "genome",
                 },
             ),
+            Self::Hmm { params, model_file } => format!(
+                "min_length={} min_gc={} min_obs_exp={} params={} decode={} min_post={} \
+                 break_n={}",
+                params.min_length,
+                params.min_gc,
+                params.min_obs_exp,
+                model_file
+                    .as_ref()
+                    .map_or_else(|| "embedded".to_owned(), |p| p.display().to_string()),
+                match params.decode {
+                    Decode::Viterbi => "viterbi",
+                    Decode::Posterior => "posterior",
+                },
+                params.min_post,
+                params.break_n,
+            ),
         }
     }
+}
+
+/// `detect hmm --track`: where the posterior bedGraph goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackOutput {
+    /// File (`.gz`/`.bgz`: bgzip), or stdout (`None`, `-`).
+    pub path: Option<PathBuf>,
+    /// The `track type=bedGraph` line to write first (`--track-line`).
+    pub track_line: Option<String>,
 }
 
 /// Where features are written.
@@ -225,6 +271,8 @@ pub struct RunConfig {
     pub pipeline: PipelineOptions,
     /// Output settings.
     pub output: OutputConfig,
+    /// Score track output (`detect hmm --track`).
+    pub track: Option<TrackOutput>,
     /// Worker threads (0 = all logical cores).
     pub threads: usize,
     /// Show a progress indicator on stderr.
@@ -246,11 +294,7 @@ impl RunConfig {
             DetectAlgorithm::TakaiJones(a) => {
                 AlgorithmParams::TakaiJones(takai_jones_params(a, formula))
             }
-            DetectAlgorithm::Hmm(_) => {
-                return Err(UsageError::unsupported(
-                    "`detect hmm` is not implemented yet (planned for M7)",
-                ));
-            }
+            DetectAlgorithm::Hmm(a) => hmm_params(a, formula),
         };
         // Parameter ranges are checked by the detector; surface them as usage errors.
         algorithm
@@ -259,7 +303,26 @@ impl RunConfig {
         let s = &c.sequence;
         check_stdin(&c.inputs)?;
         let pipeline = pipeline_options(&c.annotation, formula, true, c.performance.chunk_size)?;
-        let output = output_config(&c.output, &pipeline, alg.name())?;
+        let track = match alg {
+            DetectAlgorithm::Hmm(a) => a.hmm.track.as_ref().map(|p| TrackOutput {
+                path: output_path(Some(p)),
+                track_line: c.output.track_line.then(|| {
+                    "track type=bedGraph name=\"cpgisle_hmm\" \
+                     description=\"P(CpG island), cpgisle hmm\""
+                        .to_owned()
+                }),
+            }),
+            _ => None,
+        };
+        if track.as_ref().is_some_and(|t| t.path.is_none())
+            && output_path(c.output.output.as_ref()).is_none()
+            && c.output.prefix.is_none()
+        {
+            return Err(UsageError::conflict(
+                "--track - and the features cannot both go to standard output; use -o or --prefix",
+            ));
+        }
+        let output = output_config(&c.output, &pipeline, alg.name(), track.is_some())?;
         let mut cfg = Self {
             inputs: c.inputs.clone(),
             input_format: input_format(s),
@@ -268,6 +331,7 @@ impl RunConfig {
             algorithm,
             pipeline,
             output,
+            track,
             threads: c.performance.threads,
             progress: false,
         };
@@ -364,7 +428,7 @@ impl AnnotateConfig {
         };
         let formula = obs_exp_formula(a.statistics.obs_exp_formula);
         let pipeline = pipeline_options(&a.annotation, formula, false, DEFAULT_CHUNK_SIZE)?;
-        let output = output_config(&a.output, &pipeline, "annotate")?;
+        let output = output_config(&a.output, &pipeline, "annotate", false)?;
         let mut cfg = Self {
             islands: a.islands.clone(),
             reference,
@@ -454,6 +518,139 @@ impl StatsConfig {
             cfg.provenance = Some(s);
         }
         Ok(cfg)
+    }
+}
+
+/// How `hmm-fit` estimates the parameters.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FitMethod {
+    /// Counts inside and outside the islands of a BED file.
+    Labelled(PathBuf),
+    /// Baum–Welch.
+    BaumWelch {
+        /// Starting parameters (`None` = embedded).
+        start: Option<PathBuf>,
+        /// Iteration limit.
+        max_iterations: u32,
+        /// Minimum log-likelihood gain per base.
+        tolerance: f64,
+    },
+}
+
+/// Validated configuration of an `hmm-fit` run.
+#[derive(Debug, Clone)]
+pub struct HmmFitConfig {
+    /// Genome sequence.
+    pub genome: PathBuf,
+    /// Input format.
+    pub input_format: InputFormat,
+    /// Soft-mask policy.
+    pub mask: MaskPolicy,
+    /// Contig selection.
+    pub selection: ContigSelection,
+    /// Estimation method.
+    pub method: FitMethod,
+    /// Added to every count.
+    pub pseudocount: f64,
+    /// `--break-n`.
+    pub break_n: u64,
+    /// Output file (`None` = stdout).
+    pub output: Option<PathBuf>,
+    /// Worker threads (0 = all logical cores).
+    pub threads: usize,
+    /// `--chunk-size`.
+    pub chunk_size: u64,
+}
+
+impl HmmFitConfig {
+    /// Validate the arguments of `cpgisle hmm-fit`.
+    ///
+    /// # Errors
+    /// On invalid option values or combinations.
+    pub fn from_args(a: &HmmFitArgs) -> Result<Self, UsageError> {
+        if !(a.pseudocount.is_finite() && a.pseudocount >= 0.0) {
+            return Err(UsageError::invalid(format!(
+                "--pseudocount must be >= 0, got {}",
+                a.pseudocount
+            )));
+        }
+        let method = if let Some(bed) = &a.islands {
+            FitMethod::Labelled(bed.clone())
+        } else {
+            {
+                if a.genome.as_os_str() == "-" {
+                    return Err(UsageError::invalid(
+                        "--baum-welch reads the genome once per iteration; it cannot be \
+                         standard input",
+                    ));
+                }
+                if !(a.tolerance.is_finite() && a.tolerance >= 0.0) {
+                    return Err(UsageError::invalid(format!(
+                        "--tolerance must be >= 0, got {}",
+                        a.tolerance
+                    )));
+                }
+                FitMethod::BaumWelch {
+                    start: a.params.clone(),
+                    max_iterations: a.max_iterations,
+                    tolerance: a.tolerance,
+                }
+            }
+        };
+        if a.islands.as_ref().is_some_and(|p| p.as_os_str() == "-") && a.genome.as_os_str() == "-" {
+            return Err(UsageError::invalid(
+                "standard input (-) can be read only once",
+            ));
+        }
+        Ok(Self {
+            genome: a.genome.clone(),
+            input_format: input_format(&a.sequence),
+            mask: mask_policy(&a.sequence),
+            selection: contig_selection(&a.sequence)?,
+            method,
+            pseudocount: a.pseudocount,
+            break_n: a.break_n,
+            output: output_path(a.output.as_ref()),
+            threads: a.performance.threads,
+            chunk_size: a.performance.chunk_size,
+        })
+    }
+
+    /// The settings that affect the fit (for the parameter file's
+    /// comments): method, inputs, mask, `break_n`, pseudocount, selection.
+    pub fn describe(&self) -> String {
+        let mut s = format!("cpgisle {} hmm-fit", env!("CARGO_PKG_VERSION"));
+        match &self.method {
+            FitMethod::Labelled(bed) => {
+                let _ = write!(s, " islands={}", basename(bed));
+            }
+            FitMethod::BaumWelch {
+                start,
+                max_iterations,
+                tolerance,
+            } => {
+                let _ = write!(
+                    s,
+                    " baum_welch params={} max_iterations={max_iterations} tolerance={tolerance:e}",
+                    start
+                        .as_ref()
+                        .map_or_else(|| "embedded".to_owned(), |p| basename(p)),
+                );
+            }
+        }
+        let _ = write!(
+            s,
+            " genome={} mask={} break_n={} pseudocount={}",
+            basename(&self.genome),
+            match self.mask {
+                MaskPolicy::Ignore => "none",
+                MaskPolicy::SoftToN => "soft",
+            },
+            self.break_n,
+            self.pseudocount
+        );
+        describe_selection(&mut s, &self.selection);
+        s
     }
 }
 
@@ -789,6 +986,7 @@ fn output_config(
     o: &OutputOpts,
     pipeline: &PipelineOptions,
     label: &str,
+    bedgraph_track: bool,
 ) -> Result<OutputConfig, UsageError> {
     let format = match o.format {
         cli::OutputFormat::Bed => OutputFormat::Bed,
@@ -798,9 +996,12 @@ fn output_config(
         cli::OutputFormat::Json => OutputFormat::Json,
         cli::OutputFormat::Ndjson => OutputFormat::Ndjson,
     };
-    if format != OutputFormat::Bed && (o.bed_extra || o.track_line) {
+    if format != OutputFormat::Bed && o.bed_extra {
+        return Err(UsageError::conflict("--bed-extra only applies to -f bed"));
+    }
+    if format != OutputFormat::Bed && o.track_line && !bedgraph_track {
         return Err(UsageError::conflict(
-            "--bed-extra and --track-line only apply to -f bed",
+            "--track-line only applies to -f bed (and to the bedGraph of detect hmm --track)",
         ));
     }
     let f = &pipeline.flanks;
@@ -836,7 +1037,7 @@ fn output_config(
             track_line: None,
         },
         kinds,
-        track_label: o.track_line.then(|| label.to_owned()),
+        track_label: (o.track_line && format == OutputFormat::Bed).then(|| label.to_owned()),
     })
 }
 
@@ -852,6 +1053,29 @@ fn check_stdin(inputs: &[PathBuf]) -> Result<(), UsageError> {
         ));
     }
     Ok(())
+}
+
+/// `hmm` detector parameters (filters inclusive; ALGORITHMS §4.2).
+fn hmm_params(a: &HmmArgs, formula: ObsExpFormula) -> AlgorithmParams {
+    let t = a.thresholds.values();
+    let h = &a.hmm;
+    AlgorithmParams::Hmm {
+        params: Box::new(HmmParams {
+            decode: match h.decode {
+                cli::HmmDecode::Viterbi => Decode::Viterbi,
+                cli::HmmDecode::Posterior => Decode::Posterior,
+            },
+            min_post: h.min_post,
+            break_n: h.break_n,
+            min_length: t.min_length,
+            min_gc: t.min_gc,
+            min_obs_exp: t.min_obs_exp,
+            formula,
+            track: h.track.is_some(),
+            ..HmmParams::default()
+        }),
+        model_file: h.params.clone(),
+    }
 }
 
 /// `ucsc` detector parameters.
@@ -990,9 +1214,64 @@ mod tests {
     }
 
     #[test]
-    fn later_milestones_are_reported() {
-        let e = cfg_for("hmm", &[]).unwrap_err();
-        assert!(e.msg.contains("not implemented yet"), "hmm: {}", e.msg);
+    fn hmm_parameters_and_track() {
+        let c = cfg_for("hmm", &[]).unwrap();
+        assert_eq!(
+            c.algorithm,
+            AlgorithmParams::Hmm {
+                params: Box::new(HmmParams::default()),
+                model_file: None
+            }
+        );
+        assert!(c.track.is_none());
+        assert!(c.provenance().contains(
+            "detect hmm min_length=0 min_gc=0 min_obs_exp=0 params=embedded decode=viterbi \
+             min_post=0.5 break_n=1000"
+        ));
+        let c = cfg_for(
+            "hmm",
+            &[
+                "--decode",
+                "posterior",
+                "--min-post",
+                "0.9",
+                "--track",
+                "t.bedgraph",
+                "--params",
+                "m.toml",
+                "-f",
+                "tsv",
+                "--track-line",
+                "--min-length",
+                "200",
+            ],
+        )
+        .unwrap();
+        let AlgorithmParams::Hmm { params, model_file } = &c.algorithm else {
+            panic!()
+        };
+        assert_eq!(
+            (
+                params.decode,
+                params.min_post,
+                params.track,
+                params.min_length
+            ),
+            (Decode::Posterior, 0.9, true, 200)
+        );
+        assert_eq!(model_file.as_deref(), Some(Path::new("m.toml")));
+        let t = c.track.clone().unwrap();
+        assert_eq!(t.path.as_deref(), Some(Path::new("t.bedgraph")));
+        assert!(t.track_line.unwrap().starts_with("track type=bedGraph"));
+        assert!(c.output.track_label.is_none());
+        assert!(
+            c.provenance()
+                .contains("params=m.toml decode=posterior min_post=0.9")
+        );
+        assert!(cfg_for("hmm", &["--min-post", "0"]).is_err());
+        assert!(cfg_for("hmm", &["--track", "-"]).is_err());
+        assert!(cfg_for("hmm", &["--track", "-", "-o", "x.bed"]).is_ok());
+        assert!(cfg_for("ucsc", &["-f", "tsv", "--track-line"]).is_err());
     }
 
     #[test]

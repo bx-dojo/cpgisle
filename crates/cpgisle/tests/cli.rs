@@ -1326,7 +1326,7 @@ fn profile_usage_errors() {
 // --- M6: intra-contig chunking ---------------------------------------------
 
 /// Runs whose output must not depend on `--chunk-size` (invariant 6).
-const CHUNKED_RUNS: [&[&str]; 9] = [
+const CHUNKED_RUNS: [&[&str]; 11] = [
     &["detect", "ucsc"],
     &[
         "detect",
@@ -1352,6 +1352,8 @@ const CHUNKED_RUNS: [&[&str]; 9] = [
     &["detect", "cpgcluster"],
     &["detect", "cpgcluster", "--stats-scope", "genome"],
     &["profile", "--window", "150", "--step", "50"],
+    &["detect", "hmm"],
+    &["detect", "hmm", "--decode", "posterior", "--break-n", "10"],
 ];
 
 /// `path` plus a `.fai` next to it (records wrapped at 60 bases), so it is
@@ -1433,4 +1435,224 @@ fn chunk_size_is_not_in_the_provenance() {
             .to_owned()
     };
     assert_eq!(header("0"), header("1000"));
+}
+
+// --- M7: hmm ------------------------------------------------------------------
+
+/// Run `cpgisle` with `args`, expect success, return stdout.
+fn run_ok(args: &[&str]) -> String {
+    let out = cpgisle().args(args).output().unwrap();
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+#[test]
+fn hmm_track_is_identical_across_threads_and_chunk_sizes() {
+    let dir = tempfile::tempdir().unwrap();
+    let genome = genome_like_fasta();
+    let input = genome.path().to_str().unwrap();
+    let mut want: Option<(String, String)> = None;
+    for (threads, chunk) in [("1", "0"), ("8", "0"), ("8", "7"), ("3", "1000")] {
+        for decode in ["viterbi", "posterior"] {
+            let track = dir
+                .path()
+                .join(format!("t.{threads}.{chunk}.{decode}.bedgraph"));
+            let islands = run_ok(&[
+                "detect",
+                "hmm",
+                "--decode",
+                decode,
+                "--track",
+                track.to_str().unwrap(),
+                "--track-line",
+                "-t",
+                threads,
+                "--chunk-size",
+                chunk,
+                input,
+            ]);
+            let text = fs::read_to_string(&track).unwrap();
+            assert!(text.starts_with("track type=bedGraph name=\"cpgisle_hmm\""));
+            if decode == "viterbi" {
+                match &want {
+                    None => want = Some((islands, text)),
+                    Some((i, t)) => {
+                        assert_eq!(&islands, i, "-t {threads} --chunk-size {chunk}");
+                        assert_eq!(&text, t, "-t {threads} --chunk-size {chunk}");
+                    }
+                }
+            } else {
+                // The track does not depend on the decoding.
+                assert_eq!(Some(&text), want.as_ref().map(|w| &w.1));
+            }
+        }
+    }
+    // The track tiles each contig without gaps, in input order, values in [0, 1].
+    let (_, text) = want.unwrap();
+    let mut end = 0u64;
+    for line in text.lines().skip(1) {
+        let f: Vec<&str> = line.split('\t').collect();
+        let (s, e): (u64, u64) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+        assert_eq!(s, end, "{line}");
+        assert!(s < e);
+        let v: f64 = f[3].parse().unwrap();
+        assert!((0.0..=1.0).contains(&v) && f[3].len() == 6, "{line}");
+        end = e;
+    }
+    assert_eq!(end, 60_000);
+}
+
+#[test]
+fn hmm_track_can_be_bgzipped_or_on_stdout() {
+    let dir = tempfile::tempdir().unwrap();
+    let gz = dir.path().join("t.bedgraph.gz");
+    let plain = dir.path().join("t.bedgraph");
+    let bed = dir.path().join("i.bed");
+    let input = fixture("planted.fa");
+    let input = input.to_str().unwrap();
+    run_ok(&["detect", "hmm", "--track", plain.to_str().unwrap(), input]);
+    run_ok(&["detect", "hmm", "--track", gz.to_str().unwrap(), input]);
+    let raw = fs::read(&gz).unwrap();
+    assert_eq!(&raw[..4], &[0x1f, 0x8b, 8, 4], "BGZF header");
+    let stdout = run_ok(&[
+        "detect",
+        "hmm",
+        "--track",
+        "-",
+        "-o",
+        bed.to_str().unwrap(),
+        input,
+    ]);
+    assert_eq!(stdout, fs::read_to_string(&plain).unwrap());
+    cpgisle()
+        .args(["detect", "hmm", "--track", "-", input])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("standard output"));
+}
+
+#[test]
+fn hmm_finds_the_planted_island() {
+    for decode in ["viterbi", "posterior"] {
+        let tsv = run_ok(&[
+            "detect",
+            "hmm",
+            "--decode",
+            decode,
+            "-f",
+            "tsv",
+            "--no-header",
+            fixture("planted.fa").to_str().unwrap(),
+        ]);
+        let lines: Vec<&str> = tsv.lines().skip(1).collect();
+        assert_eq!(lines.len(), 1, "{decode}: {tsv}");
+        let f: Vec<&str> = lines[0].split('\t').collect();
+        let (s, e): (u64, u64) = (f[1].parse().unwrap(), f[2].parse().unwrap());
+        assert!(
+            s.abs_diff(1200) < 20 && e.abs_diff(1800) < 20,
+            "{decode}: {s}-{e}"
+        );
+        assert_eq!(f[18], "hmm");
+    }
+}
+
+#[test]
+fn hmm_fit_supervised_and_baum_welch() {
+    let dir = tempfile::tempdir().unwrap();
+    let genome = fixture("genome.fa");
+    let genome = genome.to_str().unwrap();
+    let bed = dir.path().join("islands.bed");
+    fs::write(&bed, run_ok(&["detect", "ucsc", genome])).unwrap();
+    let fit = dir.path().join("fit.toml");
+    run_ok(&[
+        "hmm-fit",
+        "--genome",
+        genome,
+        "--islands",
+        bed.to_str().unwrap(),
+        "-o",
+        fit.to_str().unwrap(),
+    ]);
+    let text = fs::read_to_string(&fit).unwrap();
+    assert!(text.starts_with("# cpgisle "), "{text}");
+    assert!(text.contains("hmm-fit islands=islands.bed genome=genome.fa"));
+    assert!(text.contains("[transitions]") && text.contains("[background]"));
+    // The fitted file drives detection.
+    let with_fit = run_ok(&[
+        "detect",
+        "hmm",
+        "--params",
+        fit.to_str().unwrap(),
+        "-f",
+        "tsv",
+        genome,
+    ]);
+    assert!(with_fit.contains(&format!("params={}", fit.display())));
+    assert!(with_fit.lines().count() > 3);
+    // Baum–Welch: identical for any thread count and chunk size.
+    let bw = |threads: &str, chunk: &str| {
+        run_ok(&[
+            "hmm-fit",
+            "--genome",
+            genome,
+            "--baum-welch",
+            "--max-iterations",
+            "4",
+            "-t",
+            threads,
+            "--chunk-size",
+            chunk,
+        ])
+    };
+    let a = bw("1", "0");
+    assert!(a.contains("Baum–Welch"), "{a}");
+    assert_eq!(bw("8", "7"), a);
+    assert_eq!(bw("3", "100"), a);
+}
+
+#[test]
+fn hmm_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let bad = dir.path().join("bad.toml");
+    fs::write(&bad, "[transitions]\nisland_length = 1000\n").unwrap();
+    let genome = fixture("genome.fa");
+    let genome = genome.to_str().unwrap();
+    cpgisle()
+        .args(["detect", "hmm", "--params", bad.to_str().unwrap(), genome])
+        .assert()
+        .code(1)
+        .stderr(
+            predicate::str::contains("bad.toml")
+                .and(predicate::str::contains("missing table [island]")),
+        );
+    cpgisle()
+        .args(["detect", "hmm", "--min-post", "1.5", genome])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("posterior"));
+    cpgisle()
+        .args(["hmm-fit", "--genome", genome])
+        .assert()
+        .code(2);
+    cpgisle()
+        .args(["hmm-fit", "--genome", "-", "--baum-welch"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("once per iteration"));
+    cpgisle()
+        .args([
+            "hmm-fit",
+            "--genome",
+            genome,
+            "--islands",
+            "x.bed",
+            "--params",
+            "p.toml",
+        ])
+        .assert()
+        .code(2);
 }

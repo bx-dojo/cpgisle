@@ -7,6 +7,7 @@
 //! format's own convention. See `docs/DESIGN.md` §9–10.
 
 pub mod error;
+pub mod hmm_params;
 pub mod input;
 pub mod output;
 

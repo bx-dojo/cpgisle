@@ -1,6 +1,7 @@
 //! The [`Detector`] abstraction (DESIGN §6) and the shipped detectors.
 
 pub mod cpgcluster;
+pub mod hmm;
 pub mod ucsc;
 pub mod window;
 
@@ -105,6 +106,39 @@ pub enum ScoreTrack {
         /// The values.
         values: Vec<f32>,
     },
+    /// Piecewise-constant values: each run gives its value to
+    /// `[start, end)`. Runs are sorted and non-overlapping; positions in no
+    /// run have no value. Compact for tracks that are flat over long
+    /// stretches (the HMM posterior, rounded to the printed precision).
+    Runs(Vec<TrackRun>),
+}
+
+impl ScoreTrack {
+    /// The same track with every position moved by `offset`.
+    #[must_use]
+    pub fn shifted(mut self, offset: u64) -> Self {
+        match &mut self {
+            Self::Dense { start, .. } => *start += offset,
+            Self::Runs(runs) => {
+                for r in runs {
+                    r.start += offset;
+                    r.end += offset;
+                }
+            }
+        }
+        self
+    }
+}
+
+/// One run of a [`ScoreTrack::Runs`] track.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrackRun {
+    /// First position.
+    pub start: u64,
+    /// End (exclusive).
+    pub end: u64,
+    /// The value over the run.
+    pub value: f32,
 }
 
 /// True if islands are sorted, non-overlapping and within `[0, len)` with
