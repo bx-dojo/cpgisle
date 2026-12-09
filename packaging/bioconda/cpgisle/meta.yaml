@@ -7,8 +7,7 @@ package:
 
 source:
   url: https://github.com/bx-dojo/cpgisle/archive/refs/tags/v{{ version }}.tar.gz
-  # sha256sum of the tag archive, filled in after the tag is pushed (docs/RELEASING.md)
-  sha256: 0000000000000000000000000000000000000000000000000000000000000000
+  sha256: b772419f184caa360e8efbedb083b17c4839fad55d2b22f09e96d87dd10345c7
 
 build:
   number: 0
