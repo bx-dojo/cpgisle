@@ -59,6 +59,7 @@ scripts/validate_chunking.sh                 # M6: identical output for every --
 scripts/validate_hmm.sh                      # M7: planted-island simulations, HMM on hg38, track → bigWig
 scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BED; score_islands.py scores calls
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
+scripts/build_site.sh                        # website (mdBook) → target/book + link check; mdbook serve book
 EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, CpGIScan, marceelrf/cpg, EMBOSS, CpGcluster.pl
 ```
 

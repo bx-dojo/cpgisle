@@ -4,6 +4,16 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- Project website (mdBook, `book/`), built from README, CHANGELOG and the user
+  docs and deployed to GitHub Pages from `main` (`pages.yml`); CI builds it and
+  checks its internal links (`scripts/build_site.sh`).
+
+### Changed
+- README links the library crates to docs.rs.
+
 ## [0.2.0] — 2026-12-09
 
 Everything since 0.1.0: four more detectors, annotation, all planned formats,
@@ -67,5 +77,6 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.2.0...HEAD
 [0.2.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.1.0

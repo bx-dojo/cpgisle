@@ -52,6 +52,11 @@ x86_64/aarch64, macOS arm64/x86_64 and Windows x86_64, then creates a **draft**
 GitHub release with the archives, `SHA256SUMS` and the CHANGELOG section as
 notes. Check it, then publish it on GitHub.
 
+Pushing `main` also runs `pages.yml`, which rebuilds the website
+(`https://bx-dojo.github.io/cpgisle/`) from the released docs. One-time setup:
+Settings → Pages → Source: GitHub Actions (Pages needs a public repository or
+a paid plan).
+
 ## 4. crates.io (maintainer)
 
 In dependency order (each must be on the index before the next one builds):

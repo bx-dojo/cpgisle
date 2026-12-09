@@ -18,8 +18,8 @@ writes the common genomics formats.
 - **Formats**: FASTA (plain, gzip, bgzip, bzip2, xz, zstd, stdin), indexed
   FASTA (`.fai`, `.gzi`), 2bit. Output as BED, UCSC table, TSV, GFF3,
   JSON/NDJSON or bedGraph, optionally bgzip-compressed for tabix.
-- **Library**: the algorithms live in [`cpgisle-core`](crates/cpgisle-core)
-  (no I/O) and the readers/writers in [`cpgisle-io`](crates/cpgisle-io).
+- **Library**: the algorithms live in [`cpgisle-core`](https://docs.rs/cpgisle-core)
+  (no I/O) and the readers/writers in [`cpgisle-io`](https://docs.rs/cpgisle-io).
 
 ## Install
 

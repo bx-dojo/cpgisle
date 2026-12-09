@@ -40,7 +40,9 @@ cpgisle/
 ├── README.md, CHANGELOG.md, CITATION.cff, LICENSE, CLAUDE.md
 ├── docs/                      # DESIGN, ALGORITHMS, MILESTONES, PRIOR_ART, HANDOFF;
 │                              # user guide USAGE.md, BENCHMARKS.md, RELEASING.md, validation/
-├── .github/workflows/         # ci.yml (Linux), platforms.yml (release branches), release.yml (tags)
+├── .github/workflows/         # ci.yml (Linux), platforms.yml (release branches), release.yml (tags),
+│                              # pages.yml (website from main)
+├── book/                      # website (mdBook): pages include README, CHANGELOG, docs/
 ├── packaging/bioconda/        # Bioconda recipe (M8)
 ├── crates/
 │   ├── cpgisle-core/          # pure logic, NO file I/O, no clap
