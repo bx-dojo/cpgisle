@@ -1,5 +1,13 @@
 # cpgisle
 
+[![CI](https://github.com/bx-dojo/cpgisle/actions/workflows/ci.yml/badge.svg)](https://github.com/bx-dojo/cpgisle/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/cpgisle.svg)](https://crates.io/crates/cpgisle)
+[![Bioconda](https://img.shields.io/conda/vn/bioconda/cpgisle.svg)](https://bioconda.github.io/recipes/cpgisle/README.html)
+[![docs.rs](https://img.shields.io/docsrs/cpgisle-core?label=docs.rs)](https://docs.rs/cpgisle-core)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Website and documentation: <https://bx-dojo.github.io/cpgisle/>**
+
 Fast, multithreaded CpG island detection with several published algorithms
 behind one command line: the UCSC running score, the Gardiner-Garden &
 Frommer and Takai & Jones window criteria, CpGcluster and a two-state hidden

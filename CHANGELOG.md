@@ -12,7 +12,9 @@ All notable changes to this project are documented here. The format follows
   checks its internal links (`scripts/build_site.sh`).
 
 ### Changed
-- README links the library crates to docs.rs.
+- README: badges (CI, crates.io, Bioconda, docs.rs, license), a link to the
+  website, and the library crates linked to docs.rs.
+- Crate metadata: `homepage` is the website.
 
 ## [0.2.0] — 2026-12-09
 
