@@ -107,7 +107,7 @@ EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, 
   citing the paper and linking the ALGORITHMS.md section.
 - Logging via `tracing` to stderr; stdout is reserved for data output.
 - Writing (docs, comments, help texts, the web page, commit messages): **never
-  use em dashes (—)**. Do not join clauses or sentences with a dash of any kind;
+  use em dashes (U+2014)**. Do not join clauses or sentences with a dash of any kind;
   use a colon, a comma, parentheses, a semicolon or two sentences. En dashes
   (–) only for ranges (`60–125×`, `chr7:27,090,001–27,260,000`) and joint
   names (Takai–Jones, Baum–Welch).
