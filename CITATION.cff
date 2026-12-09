@@ -1,0 +1,129 @@
+cff-version: 1.2.0
+message: >-
+  If you use cpgisle, please cite it as below, together with the publication of
+  the detection algorithm you used (listed in docs/USAGE.md#references).
+title: "cpgisle: fast CpG island detection with multiple published algorithms"
+type: software
+authors:
+  - given-names: Takaya
+    family-names: Saito
+version: 0.2.0
+license: MIT
+repository-code: "https://github.com/bx-dojo/cpgisle"
+keywords:
+  - bioinformatics
+  - CpG island
+  - genomics
+  - DNA methylation
+abstract: >-
+  cpgisle detects CpG islands in genome sequences with the UCSC running-score
+  method, the Gardiner-Garden & Frommer and Takai & Jones window criteria,
+  CpGcluster, and a two-state hidden Markov model; annotates CpG shores,
+  shelves and open sea; merges and clusters islands; and reads and writes the
+  common genomics formats, multithreaded and with output independent of the
+  thread count.
+references:
+  - type: article
+    title: CpG islands as gene markers in the human genome
+    authors:
+      - family-names: Larsen
+        given-names: F.
+      - family-names: Gundersen
+        given-names: G.
+      - family-names: Lopez
+        given-names: R.
+      - family-names: Prydz
+        given-names: H.
+    journal: Genomics
+    volume: 13
+    start: 1095
+    end: 1107
+    year: 1992
+    doi: 10.1016/0888-7543(92)90024-M
+  - type: article
+    title: CpG islands in vertebrate genomes
+    authors:
+      - family-names: Gardiner-Garden
+        given-names: M.
+      - family-names: Frommer
+        given-names: M.
+    journal: Journal of Molecular Biology
+    volume: 196
+    start: 261
+    end: 282
+    year: 1987
+    doi: 10.1016/0022-2836(87)90689-9
+  - type: article
+    title: Comprehensive analysis of CpG islands in human chromosomes 21 and 22
+    authors:
+      - family-names: Takai
+        given-names: D.
+      - family-names: Jones
+        given-names: P. A.
+    journal: Proceedings of the National Academy of Sciences of the USA
+    volume: 99
+    start: 3740
+    end: 3745
+    year: 2002
+    doi: 10.1073/pnas.052410099
+  - type: article
+    title: "CpGcluster: a distance-based algorithm for CpG-island detection"
+    authors:
+      - family-names: Hackenberg
+        given-names: M.
+      - family-names: Previti
+        given-names: C.
+      - family-names: Luque-Escamilla
+        given-names: P. L.
+      - family-names: Carpena
+        given-names: P.
+      - family-names: Martínez-Aroza
+        given-names: J.
+      - family-names: Oliver
+        given-names: J. L.
+    journal: BMC Bioinformatics
+    volume: 7
+    start: 446
+    year: 2006
+    doi: 10.1186/1471-2105-7-446
+  - type: book
+    title: "Biological Sequence Analysis: Probabilistic Models of Proteins and Nucleic Acids"
+    authors:
+      - family-names: Durbin
+        given-names: R.
+      - family-names: Eddy
+        given-names: S. R.
+      - family-names: Krogh
+        given-names: A.
+      - family-names: Mitchison
+        given-names: G.
+    publisher:
+      name: Cambridge University Press
+    year: 1998
+    doi: 10.1017/CBO9780511790492
+  - type: article
+    title: A genome-wide analysis of CpG dinucleotides in the human genome distinguishes two distinct classes of promoters
+    authors:
+      - family-names: Saxonov
+        given-names: S.
+      - family-names: Berg
+        given-names: P.
+      - family-names: Brutlag
+        given-names: D. L.
+    journal: Proceedings of the National Academy of Sciences of the USA
+    volume: 103
+    start: 1412
+    end: 1417
+    year: 2006
+    doi: 10.1073/pnas.0510310103
+  - type: conference-paper
+    title: A linear time algorithm for finding all maximal scoring subsequences
+    authors:
+      - family-names: Ruzzo
+        given-names: W. L.
+      - family-names: Tompa
+        given-names: M.
+    collection-title: Proceedings of the Seventh International Conference on Intelligent Systems for Molecular Biology (ISMB)
+    start: 234
+    end: 241
+    year: 1999
