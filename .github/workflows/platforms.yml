@@ -1,0 +1,40 @@
+name: Platforms
+
+# Cross-platform tests before a release (MILESTONES M8): the everyday CI
+# (ci.yml) runs on Linux x86_64 only; this runs the whole test suite on the
+# other release platforms. Triggered by release branches and by hand.
+on:
+  push:
+    branches: ["release/**"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # macos-latest is arm64; x86_64 macOS is cross-built there (below).
+        # (macos-14 and macos-13 are no longer offered to this repository.)
+        os: [ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - name: Smoke test (release build)
+        shell: bash
+        run: |
+          cargo build --release
+          ./target/release/cpgisle detect ucsc -t 2 -f tsv tests/data/planted.fa
+          ./target/release/cpgisle detect hmm -t 2 tests/data/genome.2bit
+      - name: Cross-build x86_64 macOS
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin -p cpgisle

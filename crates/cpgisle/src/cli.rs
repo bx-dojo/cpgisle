@@ -8,6 +8,9 @@
 
 // CLI option structs are naturally made of independent on/off flags.
 #![allow(clippy::struct_excessive_bools)]
+// Doc comments are clap help text: placeholders such as `PREFIX.<ext>` are
+// meant literally, not as HTML.
+#![allow(rustdoc::invalid_html_tags)]
 
 use std::path::PathBuf;
 
@@ -15,7 +18,15 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 
 /// CpG island detection with pluggable algorithms.
 #[derive(Debug, Parser)]
-#[command(name = "cpgisle", version, propagate_version = true)]
+#[command(
+    name = "cpgisle",
+    // Usage lines say `cpgisle` on every platform (not `cpgisle.exe`).
+    bin_name = "cpgisle",
+    version,
+    propagate_version = true,
+    after_help = "Documentation: https://github.com/bx-dojo/cpgisle/blob/main/docs/USAGE.md\n\
+                  Citing: CITATION.cff in the repository; each `detect` algorithm's --help lists its references."
+)]
 pub struct Cli {
     /// Options shared by all subcommands.
     #[command(flatten)]
@@ -37,6 +48,299 @@ pub enum Command {
         #[command(subcommand)]
         algorithm: DetectAlgorithm,
     },
+    /// Per-contig composition: base counts, CpGs, GC and CpG fractions,
+    /// obs/exp (over non-N bases) and the median CpG distance.
+    #[command(arg_required_else_help = true)]
+    Stats(Box<StatsArgs>),
+    /// Shores, shelves, open sea, merging and clusters for existing islands
+    /// (a BED file), with statistics when the genome sequence is given.
+    #[command(arg_required_else_help = true)]
+    Annotate(Box<AnnotateArgs>),
+    /// Sliding-window GC fraction, CpG obs/exp, CpG density and CpG count,
+    /// as TSV or bedGraph.
+    #[command(arg_required_else_help = true)]
+    Profile(Box<ProfileArgs>),
+    /// Fit `detect hmm` parameters: counts inside and outside known islands,
+    /// or Baum–Welch; writes a TOML parameter file.
+    #[command(name = "hmm-fit", arg_required_else_help = true)]
+    HmmFit(Box<HmmFitArgs>),
+}
+
+/// `cpgisle hmm-fit`.
+#[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("method")
+        .required(true)
+        .args(["islands", "baum_welch"])
+))]
+pub struct HmmFitArgs {
+    /// Genome sequence.
+    #[arg(long, value_name = "SEQ", help_heading = "Input")]
+    pub genome: PathBuf,
+
+    /// Supervised fit: island BED file (`chrom start end`, further columns
+    /// ignored); positions inside are the island state.
+    #[arg(long, value_name = "BED", help_heading = "Input")]
+    pub islands: Option<PathBuf>,
+
+    /// Unsupervised fit: Baum–Welch (expectation–maximization), reading the
+    /// genome once per iteration.
+    #[arg(long, help_heading = "Fitting")]
+    pub baum_welch: bool,
+
+    /// Baum–Welch: starting parameters [default: embedded parameters].
+    #[arg(
+        long,
+        value_name = "TOML",
+        conflicts_with = "islands",
+        help_heading = "Fitting"
+    )]
+    pub params: Option<PathBuf>,
+
+    /// Baum–Welch: maximum number of iterations.
+    #[arg(
+        long,
+        value_name = "N",
+        default_value_t = 100,
+        conflicts_with = "islands",
+        help_heading = "Fitting"
+    )]
+    pub max_iterations: u32,
+
+    /// Baum–Welch: stop when the log-likelihood improves by less than this
+    /// per base (natural log).
+    #[arg(
+        long,
+        value_name = "X",
+        default_value_t = 1e-7,
+        conflicts_with = "islands",
+        help_heading = "Fitting"
+    )]
+    pub tolerance: f64,
+
+    /// Added to every dinucleotide and transition count.
+    #[arg(
+        long,
+        value_name = "X",
+        default_value_t = 1.0,
+        help_heading = "Fitting"
+    )]
+    pub pseudocount: f64,
+
+    /// Split the sequence at runs of N longer than this (bp), as in
+    /// `detect hmm`.
+    #[arg(
+        long,
+        value_name = "BP",
+        default_value_t = 1000,
+        help_heading = "Fitting"
+    )]
+    pub break_n: u64,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Parameter file to write (`-` = stdout) [default: stdout].
+    #[arg(short, long, value_name = "PATH|-", help_heading = "Output")]
+    pub output: Option<PathBuf>,
+
+    /// Threading and chunking.
+    #[command(flatten)]
+    pub performance: PerformanceOpts,
+}
+
+/// `cpgisle profile`.
+#[derive(Debug, Args)]
+pub struct ProfileArgs {
+    /// Input sequence file(s); `-` reads standard input.
+    #[arg(value_name = "INPUT", required = true, num_args = 1.., help_heading = None)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Window length.
+    #[arg(
+        long,
+        value_name = "BP",
+        default_value_t = 200,
+        help_heading = "Profile"
+    )]
+    pub window: u64,
+
+    /// Distance between window starts (at most the window length); bedGraph
+    /// gives each window's value to its central STEP bases [default: the
+    /// window length].
+    #[arg(long, value_name = "BP", help_heading = "Profile")]
+    pub step: Option<u64>,
+
+    /// Metrics, comma-separated. All but cpg-count are computed over the
+    /// window's ACGT bases and left empty if fewer than half are ACGT.
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_enum,
+        value_delimiter = ',',
+        default_values_t = [ProfileMetric::Gc, ProfileMetric::ObsExp, ProfileMetric::CpgDensity, ProfileMetric::CpgCount],
+        help_heading = "Profile"
+    )]
+    pub metric: Vec<ProfileMetric>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Output format.
+    #[arg(short, long, value_enum, default_value_t = ProfileFormat::Tsv, help_heading = "Output")]
+    pub format: ProfileFormat,
+
+    /// Output file (`-` = stdout); a `.gz` extension writes bgzip [default: stdout].
+    #[arg(
+        short,
+        long,
+        value_name = "PATH|-",
+        conflicts_with = "prefix",
+        help_heading = "Output"
+    )]
+    pub output: Option<PathBuf>,
+
+    /// bedGraph: write one file per metric, PREFIX.<metric>.bedgraph.
+    #[arg(long, value_name = "PREFIX", help_heading = "Output")]
+    pub prefix: Option<String>,
+
+    /// Do not write the provenance header line (TSV).
+    #[arg(long, help_heading = "Output")]
+    pub no_header: bool,
+
+    /// Write a UCSC `track type=bedGraph` line at the top of bedGraph output.
+    #[arg(long, help_heading = "Output")]
+    pub track_line: bool,
+
+    /// Worker threads (0 = all logical cores).
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Performance"
+    )]
+    pub threads: usize,
+
+    /// Split the work on each contig into chunks of this many bases (0 = off).
+    #[arg(
+        long,
+        value_name = "BP",
+        default_value_t = crate::config::DEFAULT_CHUNK_SIZE,
+        help_heading = "Performance"
+    )]
+    pub chunk_size: u64,
+}
+
+/// A `profile` metric (`--metric`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileMetric {
+    /// (C + G) / ACGT bases.
+    Gc,
+    /// Observed/expected CpG ratio (--obs-exp-formula).
+    ObsExp,
+    /// CpGs per ACGT base.
+    CpgDensity,
+    /// Number of CpGs.
+    CpgCount,
+}
+
+/// `profile` output format.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ProfileFormat {
+    /// Tab-separated: one row per window, one column per metric.
+    Tsv,
+    /// bedGraph of one metric (several with --prefix).
+    Bedgraph,
+}
+
+/// `cpgisle annotate`.
+#[derive(Debug, Args)]
+#[command(group(
+    clap::ArgGroup::new("reference")
+        .required(true)
+        .args(["genome", "chrom_sizes"])
+))]
+pub struct AnnotateArgs {
+    /// Island BED file (`chrom start end`, further columns ignored); `-`
+    /// reads standard input.
+    #[arg(long, value_name = "BED", help_heading = "Input")]
+    pub islands: PathBuf,
+
+    /// Genome sequence: features get statistics, contigs their lengths.
+    #[arg(long, value_name = "SEQ", help_heading = "Input")]
+    pub genome: Option<PathBuf>,
+
+    /// Contig lengths (`name size` per line, or a `.fai` index); no
+    /// statistics.
+    #[arg(long, value_name = "FILE", help_heading = "Input")]
+    pub chrom_sizes: Option<PathBuf>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Shores, shelves, merging and clustering.
+    #[command(flatten)]
+    pub annotation: AnnotationOpts,
+
+    /// Output format and destination.
+    #[command(flatten)]
+    pub output: OutputOpts,
+
+    /// Worker threads (0 = all logical cores).
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Performance"
+    )]
+    pub threads: usize,
+}
+
+/// `cpgisle stats`.
+#[derive(Debug, Args)]
+pub struct StatsArgs {
+    /// Input sequence file(s); `-` reads standard input.
+    #[arg(value_name = "INPUT", required = true, num_args = 1.., help_heading = None)]
+    pub inputs: Vec<PathBuf>,
+
+    /// Statistics options.
+    #[command(flatten)]
+    pub statistics: StatisticsOpts,
+
+    /// Sequence handling and contig selection.
+    #[command(flatten)]
+    pub sequence: SequenceOpts,
+
+    /// Output file (`-` = stdout) [default: stdout].
+    #[arg(short, long, value_name = "PATH|-", help_heading = "Output")]
+    pub output: Option<PathBuf>,
+
+    /// Do not write the provenance header line.
+    #[arg(long, help_heading = "Output")]
+    pub no_header: bool,
+
+    /// Worker threads (0 = all logical cores).
+    #[arg(
+        short,
+        long,
+        value_name = "N",
+        default_value_t = 0,
+        help_heading = "Performance"
+    )]
+    pub threads: usize,
 }
 
 /// `cpgisle detect <ALGORITHM>`. Defaults follow each original publication.
@@ -44,24 +348,97 @@ pub enum Command {
 pub enum DetectAlgorithm {
     /// UCSC running score (+17 CpG / −1 otherwise, maximal scoring segments),
     /// then length > 200 bp, GC > 50%, obs/exp > 0.6.
-    #[command(arg_required_else_help = true)]
+    #[command(arg_required_else_help = true, after_long_help = REFS_UCSC)]
     Ucsc(Box<UcscArgs>),
-    /// Gardiner-Garden & Frommer 1987: 200-bp windows with GC > 50% and
-    /// obs/exp > 0.6, united (planned for M3).
-    #[command(arg_required_else_help = true)]
+    /// Gardiner-Garden & Frommer 1987: 200-bp windows with GC ≥ 50% and
+    /// obs/exp > 0.6, united.
+    #[command(arg_required_else_help = true, after_long_help = REFS_GGF)]
     Ggf(Box<GgfArgs>),
-    /// Takai & Jones 2002: length ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65
-    /// (planned for M3).
-    #[command(name = "takai-jones", arg_required_else_help = true)]
+    /// Takai & Jones 2002: stepwise 200-bp window search (≥ 7 CpGs per
+    /// window), then length ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65.
+    #[command(
+        name = "takai-jones",
+        arg_required_else_help = true,
+        after_long_help = REFS_TAKAI_JONES
+    )]
     TakaiJones(Box<TakaiJonesArgs>),
-    /// CpGcluster (Hackenberg et al. 2006): distance-based CpG clusters with
-    /// p-values (planned for M3).
-    #[command(arg_required_else_help = true)]
+    /// CpGcluster (Hackenberg et al. 2006): CpGs closer than the median
+    /// distance form clusters, kept if p < 1e-5.
+    #[command(arg_required_else_help = true, after_long_help = REFS_CPGCLUSTER)]
     Cpgcluster(Box<CpgclusterArgs>),
-    /// Two-state hidden Markov model (planned for M7).
-    #[command(arg_required_else_help = true)]
+    /// Two-state hidden Markov model (Durbin et al. 1998, Table 3.1):
+    /// islands from the Viterbi path or the posterior probability.
+    #[command(arg_required_else_help = true, after_long_help = REFS_HMM)]
     Hmm(Box<HmmArgs>),
 }
+
+// References shown by `cpgisle detect <ALGORITHM> --help` (checked against
+// Crossref; the full list is in docs/USAGE.md and CITATION.cff). Macros, so
+// that `concat!` can share them.
+macro_rules! ggf_1987 {
+    () => {
+        "Gardiner-Garden M, Frommer M (1987). CpG islands in vertebrate genomes. \
+         J Mol Biol 196:261–282. doi:10.1016/0022-2836(87)90689-9"
+    };
+}
+macro_rules! saxonov_2006 {
+    () => {
+        "Saxonov S, Berg P, Brutlag DL (2006). A genome-wide analysis of CpG dinucleotides \
+         in the human genome distinguishes two distinct classes of promoters. \
+         PNAS 103:1412–1417. doi:10.1073/pnas.0510310103 (--obs-exp-formula saxonov)"
+    };
+}
+macro_rules! takai_jones_2002 {
+    () => {
+        "Takai D, Jones PA (2002). Comprehensive analysis of CpG islands in human \
+         chromosomes 21 and 22. PNAS 99:3740–3745. doi:10.1073/pnas.052410099"
+    };
+}
+const REFS_UCSC: &str = concat!(
+    "References:\n  ",
+    "Larsen F, Gundersen G, Lopez R, Prydz H (1992). CpG islands as gene markers in the \
+     human genome. Genomics 13:1095–1107. doi:10.1016/0888-7543(92)90024-M\n  ",
+    "UCSC Genome Browser, CpG Islands track (cpgIslandExt): track description.\n  ",
+    "Ruzzo WL, Tompa M (1999). A linear time algorithm for finding all maximal scoring \
+     subsequences. Proc Int Conf Intell Syst Mol Biol (ISMB) 1999:234–241.\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
+const REFS_GGF: &str = concat!(
+    "References:\n  ",
+    ggf_1987!(),
+    "\n  ",
+    takai_jones_2002!(),
+    " (the GGF criteria as quoted there)\n  ",
+    saxonov_2006!(),
+);
+const REFS_TAKAI_JONES: &str = concat!(
+    "References:\n  ",
+    takai_jones_2002!(),
+    "\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
+const REFS_CPGCLUSTER: &str = concat!(
+    "References:\n  ",
+    "Hackenberg M, Previti C, Luque-Escamilla PL, Carpena P, Martínez-Aroza J, Oliver JL \
+     (2006). CpGcluster: a distance-based algorithm for CpG-island detection. \
+     BMC Bioinformatics 7:446. doi:10.1186/1471-2105-7-446\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
+const REFS_HMM: &str = concat!(
+    "References:\n  ",
+    "Durbin R, Eddy SR, Krogh A, Mitchison G (1998). Biological Sequence Analysis: \
+     Probabilistic Models of Proteins and Nucleic Acids, ch. 3. Cambridge University Press. \
+     doi:10.1017/CBO9780511790492\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
 
 impl DetectAlgorithm {
     /// Subcommand name, as typed on the command line.
@@ -120,7 +497,7 @@ pub struct Thresholds {
 /// `--help`) are those of one algorithm.
 macro_rules! thresholds {
     ($name:ident, $algo:literal, $len:literal, $len_cmp:literal,
-     $gc:literal, $oe:literal, $cmp:literal) => {
+     $gc:literal, $gc_cmp:literal, $oe:literal, $oe_cmp:literal) => {
         #[doc = concat!("Island filter thresholds of `", $algo, "`.")]
         #[derive(Debug, Args)]
         #[command(next_help_heading = "Thresholds")]
@@ -131,17 +508,16 @@ macro_rules! thresholds {
             pub min_length: u64,
 
             #[arg(long, value_name = "FRAC", default_value_t = $gc,
-                          help = concat!("GC fraction (0–1) must be ", $cmp, " this"))]
+                          help = concat!("GC fraction (0–1) must be ", $gc_cmp, " this"))]
             pub min_gc: f64,
 
             #[arg(long, value_name = "RATIO", default_value_t = $oe,
-                          help = concat!("Observed/expected CpG ratio must be ", $cmp, " this"))]
+                          help = concat!("Observed/expected CpG ratio must be ", $oe_cmp, " this"))]
             pub min_obs_exp: f64,
         }
 
         impl $name {
             /// The threshold values.
-            #[allow(dead_code)] // `ggf`/`takai-jones` use them from M3 on
             pub fn values(&self) -> Thresholds {
                 Thresholds {
                     min_length: self.min_length,
@@ -159,6 +535,7 @@ thresholds!(
     200,
     "greater than",
     0.5,
+    "greater than",
     0.6,
     "greater than"
 );
@@ -168,6 +545,7 @@ thresholds!(
     200,
     "at least",
     0.5,
+    "at least",
     0.6,
     "greater than"
 );
@@ -177,7 +555,19 @@ thresholds!(
     500,
     "at least",
     0.55,
+    "at least",
     0.65,
+    "at least"
+);
+
+thresholds!(
+    HmmThresholds,
+    "hmm",
+    0,
+    "at least",
+    0.0,
+    "at least",
+    0.0,
     "at least"
 );
 
@@ -280,6 +670,15 @@ pub struct TakaiJonesOpts {
     /// Window length in bp.
     #[arg(long, value_name = "BP", default_value_t = 200)]
     pub window: u64,
+
+    /// Minimum CpGs in a window (0 = no minimum).
+    #[arg(long, value_name = "N", default_value_t = 7)]
+    pub min_cpg: u64,
+
+    /// Join islands separated by fewer than BP bp when the joined region
+    /// still passes the thresholds (0 = never join).
+    #[arg(long, value_name = "BP", default_value_t = 100)]
+    pub join_gap: u64,
 }
 
 /// `cpgisle detect cpgcluster`.
@@ -307,13 +706,17 @@ pub struct CpgclusterOpts {
     pub max_p_value: f64,
 
     /// Scope of the background statistics.
-    #[arg(long, value_enum, default_value_t = StatsScope::Genome)]
+    #[arg(long, value_enum, default_value_t = StatsScope::Contig)]
     pub stats_scope: StatsScope,
 }
 
 /// `cpgisle detect hmm`.
 #[derive(Debug, Args)]
 pub struct HmmArgs {
+    /// Optional filters (0 = none).
+    #[command(flatten)]
+    pub thresholds: HmmThresholds,
+
     /// Model and decoding options.
     #[command(flatten)]
     pub hmm: HmmOpts,
@@ -343,9 +746,15 @@ pub struct HmmOpts {
     #[arg(long, value_name = "BP", default_value_t = 1000)]
     pub break_n: u64,
 
-    /// Write the per-base score track as bedGraph to this file.
+    /// Write the posterior probability of the island state as bedGraph to
+    /// this file (`.gz`/`.bgz`: bgzip), with either decoding.
     #[arg(long, value_name = "PATH", help_heading = "Output")]
     pub track: Option<PathBuf>,
+
+    /// Decimals of the --track values (1–4); touching bases with equal
+    /// rounded values share one bedGraph line.
+    #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4), requires = "track", help_heading = "Output")]
+    pub track_decimals: u8,
 }
 
 /// Options shared by every `detect` algorithm.
@@ -479,7 +888,8 @@ pub struct OutputOpts {
     #[arg(long)]
     pub no_header: bool,
 
-    /// Write a UCSC `track` line at the top of BED output.
+    /// Write a UCSC `track` line at the top of BED output (and of the
+    /// `detect hmm --track` bedGraph).
     #[arg(long)]
     pub track_line: bool,
 }
@@ -492,8 +902,8 @@ pub struct PerformanceOpts {
     #[arg(short, long, value_name = "N", default_value_t = 0)]
     pub threads: usize,
 
-    /// Split contigs longer than this into chunks (0 = off).
-    #[arg(long, value_name = "BP", default_value_t = 10_000_000)]
+    /// Split the work on each contig into chunks of this many bases (0 = off).
+    #[arg(long, value_name = "BP", default_value_t = crate::config::DEFAULT_CHUNK_SIZE)]
     pub chunk_size: u64,
 }
 
@@ -518,10 +928,10 @@ pub enum SegmentMode {
 /// Scope of background statistics (`--stats-scope`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum StatsScope {
-    /// Statistics over all input contigs.
-    Genome,
-    /// Statistics per contig.
+    /// Statistics per contig (as in the paper).
     Contig,
+    /// Statistics over all input contigs (reads the input twice).
+    Genome,
 }
 
 /// HMM decoding (`--decode`).
@@ -581,7 +991,9 @@ mod tests {
         let mut v = vec!["cpgisle", "detect"];
         v.extend_from_slice(args);
         Cli::try_parse_from(v).map(|c| {
-            let Command::Detect { algorithm } = c.command;
+            let Command::Detect { algorithm } = c.command else {
+                unreachable!("parsed `detect`")
+            };
             algorithm
         })
     }

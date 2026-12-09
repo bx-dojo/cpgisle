@@ -6,11 +6,15 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+documentation = "https://docs.rs/cpgisle-core"
+readme = "README.md"
 keywords.workspace = true
 categories = ["science"]
 
 [dependencies]
+rayon.workspace = true
 smallvec.workspace = true
+statrs.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

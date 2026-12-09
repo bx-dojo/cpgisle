@@ -107,8 +107,23 @@ impl IslandStats {
     /// # Panics
     /// If `start > end` or `end > seq.len()`.
     pub fn compute(seq: &[u8], start: u64, end: u64, formula: ObsExpFormula) -> Self {
+        Self::compute_chunked(seq, start, end, formula, 0)
+    }
+
+    /// [`Self::compute`] with the bases counted in parallel pieces of
+    /// `chunk_size` (`0` = one piece); identical result.
+    ///
+    /// # Panics
+    /// If `start > end` or `end > seq.len()`.
+    pub fn compute_chunked(
+        seq: &[u8],
+        start: u64,
+        end: u64,
+        formula: ObsExpFormula,
+        chunk_size: u64,
+    ) -> Self {
         let region = &seq[to_usize(start)..to_usize(end)];
-        Self::from_composition(&Composition::count(region), formula)
+        Self::from_composition(&Composition::count_chunked(region, chunk_size), formula)
     }
 
     /// Derive statistics from raw counts.

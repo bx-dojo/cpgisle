@@ -4,6 +4,7 @@
 
 mod cli;
 mod config;
+mod feed;
 mod progress;
 mod run;
 
@@ -14,7 +15,7 @@ use clap::{CommandFactory, Parser};
 use tracing::Level;
 
 use crate::cli::{Cli, Command, GeneralOpts};
-use crate::config::RunConfig;
+use crate::config::{AnnotateConfig, HmmFitConfig, ProfileConfig, RunConfig, StatsConfig};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
@@ -28,6 +29,25 @@ fn main() -> ExitCode {
             cfg.progress = cli.general.progress;
             run::detect(&cfg)
         }
+        Command::Stats(args) => match StatsConfig::from_args(args) {
+            Ok(cfg) => run::stats(&cfg),
+            Err(e) => Cli::command().error(e.kind, e.msg).exit(),
+        },
+        Command::Annotate(args) => match AnnotateConfig::from_args(args) {
+            Ok(mut cfg) => {
+                cfg.progress = cli.general.progress;
+                run::annotate(&cfg)
+            }
+            Err(e) => Cli::command().error(e.kind, e.msg).exit(),
+        },
+        Command::Profile(args) => match ProfileConfig::from_args(args) {
+            Ok(cfg) => run::profile_run(&cfg),
+            Err(e) => Cli::command().error(e.kind, e.msg).exit(),
+        },
+        Command::HmmFit(args) => match HmmFitConfig::from_args(args) {
+            Ok(cfg) => run::hmm_fit(&cfg),
+            Err(e) => Cli::command().error(e.kind, e.msg).exit(),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

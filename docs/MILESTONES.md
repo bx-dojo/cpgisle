@@ -32,7 +32,7 @@ Goal: a usable, single-threaded tool with one validated algorithm.
 - [x] `core::seq`: normalization + `MaskPolicy` (`none`, `soft`)
 - [x] `core::stats`: `IslandStats::compute`, both obs/exp formulas
 - [x] `core::region`: `Feature`, `FeatureKind`, sorting, deterministic IDs (`IdAssigner`)
-- [x] `Detector` trait + `DetectOutput` exactly as in DESIGN §6 (including `track`, `needs_genome_stats`, `chunk_overlap` — future-proofing for HMM/M6)
+- [x] `Detector` trait + `DetectOutput` exactly as in DESIGN §6 (including `track`, `needs_genome_stats`, `chunk_overlap` — future-proofing for HMM/M6; replaced by `detect_chunked` in M6)
 - [x] `ucsc` detector: scoring, Ruzzo–Tompa maximal segments (linear, bounded memory), filters
 - [x] (opt) `reset` segment variant for comparison (`--segment-mode reset`)
 - [x] `io::input`: FASTA plain + gzip/bgzip + stdin via sniffing (2bit/bz2/xz/zstd/FASTQ recognised and rejected with a clear message)
@@ -73,28 +73,39 @@ reader-bound (detection fully overlapped from 4 threads). See
 ---
 
 ## M3 — More detectors
-- [ ] Incremental window engine + brute-force cross-check
-- [ ] Window detectors `ggf` (union procedure) and `takai-jones`, sharing the window engine
-- [ ] Genome-stats pre-pass (DESIGN §8.3) with mergeable `GenomeStats` / `DistanceHistogram`
-- [ ] `cpgcluster` detector with p-values (`statrs`), `--stats-scope`
-- [ ] `stats` subcommand (per-contig composition)
-- [ ] Validation: window vs EMBOSS `newcpgreport` / `marceelrf/cpg`; cpgcluster vs CpGislandDB hg38
-- [ ] Resolve Takai–Jones and CpGcluster [VERIFY] items
+- [x] Incremental window engine + brute-force cross-check
+- [x] Window detectors `ggf` (union procedure) and `takai-jones`, sharing the window engine
+- [x] Genome-stats pre-pass (DESIGN §8.3) with mergeable `GenomeStats` / `DistanceHistogram`
+- [x] `cpgcluster` detector with p-values (`statrs`), `--stats-scope`
+- [x] `stats` subcommand (per-contig composition)
+- [x] Validation: window vs EMBOSS `newcpgreport` / `marceelrf/cpg`; cpgcluster vs the
+  authors' `CpGcluster.pl` (run locally instead of CpGislandDB: same program, exact coordinates)
+- [x] Resolve Takai–Jones and CpGcluster [VERIFY] items
 
 **Acceptance:** each detector has unit + property tests; validation reports
 committed under `docs/validation/`.
+*Status (2026-12-01):* met. `cpgcluster` is **exact** vs `CpGcluster.pl` on
+chr21+chr22 (5657/5657 clusters, CpG counts identical, p-values within the
+oracle's 3-digit rounding; `docs/validation/cpgcluster_m3.md`). `ggf` and
+`takai-jones` match brute-force references in property tests; the oracles
+implement different procedures, so `docs/validation/window_m3.md` reports overlap
+(99.8% of EMBOSS islands inside `ggf`; 99.7% of `takai-jones` islands overlap
+marceelrf `takai`) and explains each difference. Decisions 2026-12-01: CpGcluster
+`d ≤ d_t`; Takai–Jones `--min-cpg 7`, length `≥ 500`; `stats` layout (DESIGN §10.9).
 
 ---
 
 ## M4 — Annotation: shores, shelves, merge, cluster
-- [ ] Interval utilities (subtract, merge, clip) with property tests
-- [ ] Flanks: shores, shelves, open sea, precedence, north/south, parents (DESIGN §7.1)
-- [ ] Merge with optional refilter (DESIGN §7.2, ALGORITHMS §5)
-- [ ] Cluster (single linkage, min members) (DESIGN §7.3)
-- [ ] `annotate` subcommand for external island BEDs (`--genome` or `--chrom-sizes`)
-- [ ] `--prefix` split outputs
-- [ ] Property tests: flanks ∩ islands = ∅; shores ∩ shelves = ∅; all within contig; merge idempotent; cluster spans cover members
-- [ ] Cross-check flanks against the bedtools recipe (`slop` → `merge` → `subtract`) on UCSC islands
+- [x] Interval utilities (subtract, merge, clip) with property tests
+- [x] Flanks: shores, shelves, open sea, precedence, north/south, parents (DESIGN §7.1)
+- [x] Merge with optional refilter (DESIGN §7.2, ALGORITHMS §5)
+- [x] Cluster (single linkage, min members) (DESIGN §7.3)
+- [x] `annotate` subcommand for external island BEDs (`--genome` or `--chrom-sizes`)
+- [x] `--prefix` split outputs
+- [x] Property tests: flanks ∩ islands = ∅; shores ∩ shelves = ∅; all within contig; merge idempotent; cluster spans cover members
+- [x] Cross-check flanks against the bedtools recipe (`slop` → `merge` → `subtract`) on UCSC islands
+  (identical to bedtools 2.31.0 and to an independent Python re-implementation
+  on all 30,477 hg38 islands, at 2000/2000 and 1000/3000 bp; see `docs/validation/flanks_m4.md`)
 
 **Acceptance:** cpgisle flanks for UCSC hg38 islands equal the bedtools recipe
 (as merged intervals).
@@ -102,46 +113,75 @@ committed under `docs/validation/`.
 ---
 
 ## M5 — Format breadth
-- [ ] Inputs: FASTA + `.fai` random access, bgzip + `.fai/.gzi`, 2bit; bz2/xz/zstd compression; multiple input files; duplicate-name detection
-- [ ] LPT scheduling for random-access inputs (DESIGN §8.2)
-- [ ] Outputs: `gff3`, `json`, `ndjson`, `bedgraph`; bgzip output by extension; provenance header; `--track-line`
-- [ ] `profile` subcommand (bedGraph/TSV)
-- [ ] (opt) bigBed/bigWig via `bigtools`
-- [ ] (opt) GenBank/EMBL input via `gb-io`
+- [x] Inputs: FASTA + `.fai` random access, bgzip + `.fai/.gzi`, 2bit; bz2/xz/zstd compression; multiple input files; duplicate-name detection
+- [x] LPT scheduling for random-access inputs (DESIGN §8.2)
+- [x] Outputs: `gff3`, `json`, `ndjson`, `bedgraph`; bgzip output by extension; provenance header; `--track-line`
+- [x] `profile` subcommand (bedGraph/TSV)
+- [ ] (opt) bigBed/bigWig via `bigtools` — deferred (decision 2026-12-08, DESIGN §10.7)
+- [ ] (opt) GenBank/EMBL input via `gb-io` — deferred (decision 2026-12-08)
 
 **Acceptance:** round-trip tests (e.g. bgzipped BED readable by tabix-compatible
 reader); same islands from FASTA, bgzip FASTA and 2bit of the same genome.
+**Met 2026-12-08** (`docs/validation/formats_m5.md`): FASTA + `.fai`, stdin,
+gzip, bgzip + `.gzi`, 2bit v0 and v1 of hg38 give byte-identical output; tabix
+indexes and queries the bgzipped BED/GFF3/TSV output; `profile` matches an
+independent Python computation; LPT reaches 7.5× at 8 threads.
 
 ---
 
 ## M6 — Intra-contig chunking
-- [ ] Design note for chunk ownership and edge reconciliation (append to DESIGN §8.4)
-- [ ] `chunk_overlap()` implementations for `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (genome scope)
-- [ ] `--chunk-size`
-- [ ] Equality tests: chunked vs unchunked, byte-identical, on hg38 and adversarial synthetic sequences (islands straddling every chunk boundary, very long islands > chunk size)
-- [ ] Benchmark update
+- [x] Design note for chunk ownership and edge reconciliation (append to DESIGN §8.4) — exact per-detector reconciliation on the resident contig; `detect_chunked` replaces `chunk_overlap` (decision 2026-12-08)
+- [x] Chunked detection for `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (contig and genome scope)
+- [x] `--chunk-size` (also on `profile`); parallel loading of indexed FASTA, bgzip and 2bit contigs
+- [x] Equality tests: chunked vs unchunked, byte-identical, on hg38 and adversarial synthetic sequences (islands straddling every chunk boundary, very long islands > chunk size)
+- [x] Benchmark update
+- [x] (added) `profile` output: text rendered on the workers, parallel bgzip compression
 
 **Acceptance:** byte-identical output for all chunk sizes tested; measurable
 wall-time improvement on hg38 at ≥ 8 threads.
+**Met 2026-12-08:** identical at every chunk size for every detector,
+`profile` and `stats` (`docs/validation/chunking_m6.md`); hg38 `ucsc` 2.38 →
+2.07 s at 8 threads, 1.77 → 1.45 s at 16 (`docs/BENCHMARKS.md`).
 
 ---
 
 ## M7 — HMM
-- [ ] Two-state Durbin-style model, embedded default parameters (verified)
-- [ ] Viterbi with compact backpointers
-- [ ] Posterior decoding (checkpointed or chunked), `ScoreTrack` → `--track` bedGraph
-- [ ] TOML parameter files; (opt) `hmm-fit` supervised fitting from an island BED
-- [ ] Simulation harness (planted islands) + sensitivity/specificity report
-- [ ] (stretch) Baum–Welch; Wu & Irizarry model scoping document
+- [x] Two-state Durbin-style model, embedded default parameters (verified: Table 3.1 against four reproductions; mean lengths 300 / 30 000 bp chosen by simulation)
+- [x] Viterbi with compact backpointers (2 bits per base)
+- [x] Posterior decoding (checkpointed on a fixed grid, blocks in parallel, identical for every chunk size), `ScoreTrack::Runs` → `--track` bedGraph (`--track-decimals`, default 2)
+- [x] TOML parameter files; `hmm-fit` supervised fitting from an island BED
+- [x] Simulation harness (planted islands: Markov-chain and real-sequence genomes) + sensitivity/specificity report for every detector
+- [x] (stretch) Baum–Welch (`hmm-fit --baum-welch`); Wu & Irizarry model scoping document (`docs/WU_IRIZARRY_SCOPING.md`)
 
 **Acceptance:** simulation report committed; HMM runs on whole hg38 within memory
 bounds; tracks load in IGV/UCSC.
+**Met 2026-12-09:** `docs/validation/hmm_m7.md` (simulations, hg38 agreement
+with UCSC); hg38 Viterbi 2.96 s / 2.5 GB, posterior 8.7 s, at 16 threads;
+the hg38 posterior track passes UCSC `bedGraphToBigWig` (the bigWig was not
+opened in IGV by hand).
 
 ---
 
 ## M8 — Release
-- [ ] User documentation (README with examples per algorithm/format; `docs/USAGE.md`)
-- [ ] Benchmarks vs `cpg_lh`, CpGIScan, `marceelrf/cpg` where runnable
-- [ ] Cross-platform testing before the release (macOS, Linux aarch64; Windows if feasible) — CI is Linux-only until then
-- [ ] `cargo publish` readiness, binary releases (Linux x86_64/aarch64, macOS), Bioconda recipe
-- [ ] Citation file (`CITATION.cff`) and algorithm citations in `--help`/docs
+Decisions 2026-12-09: version **0.2.0** (library APIs may still change in
+0.x); cross-platform tests = local cross-checks + a CI matrix on release
+branches; benchmarks vs `cpg_lh`, marceelrf/cpg, EMBOSS, `CpGcluster.pl` and
+CpGIScan; everything is prepared here and published by the maintainer
+(`docs/RELEASING.md`). MSRV stays 1.85.
+
+- [x] User documentation (`README.md` with examples per algorithm/format; `docs/USAGE.md`)
+- [x] Benchmarks vs `cpg_lh`, CpGIScan, `marceelrf/cpg` (+ EMBOSS, `CpGcluster.pl`) — `scripts/bench_tools.sh`, `docs/BENCHMARKS.md` M8
+- [x] Cross-platform testing before the release (macOS, Linux aarch64; Windows if feasible) — CI is Linux-only until then
+  - [x] Local: `cargo check` and `cargo clippy -D warnings` of the whole workspace for `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin` (C compression libraries stubbed: no cross C compiler here; Docker/qemu unavailable)
+  - [x] Test suite on real hardware: `.github/workflows/platforms.yml` (ubuntu-24.04-arm, macos-latest (arm64; x86_64 cross-built), windows-latest), runs when `release/0.2.0` is pushed. First run (2026-12-09): Linux aarch64 green; Windows failed only on help-text tests (`Usage: cpgisle.exe`, fixed with `bin_name`); `macos-14`/`macos-13` labels no longer offered, replaced by `macos-latest`. Second run (4a4d10c): green on Linux aarch64, macOS arm64 and Windows; all five release binaries build (`release.yml`), tests pass on the four native targets
+- [x] `cargo publish` readiness (`cargo publish --workspace --dry-run` passes; metadata, crate READMEs), binary releases (`.github/workflows/release.yml`: Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64 → draft GitHub release), Bioconda recipe (`packaging/bioconda/cpgisle`)
+- [x] Citation file (`CITATION.cff`, validated against the CFF 1.2.0 schema) and algorithm citations in `cpgisle detect <ALGORITHM> --help` and `docs/USAGE.md` (checked against Crossref)
+
+**Acceptance:** documentation and benchmarks committed; release artefacts
+prepared; platform tests green on the release branch before tagging.
+**Met 2026-12-09** (platform tests and release builds green on `release/0.2.0`). All prepared. `detect ucsc` gives the same islands as
+`cpg_lh` on all of hg38, apart from 2 that `cpg_lh` keeps at obs/exp exactly
+0.6 through single-precision rounding. It is 2.7× faster than `cpg_lh` on one
+thread and 29× faster on 16. Remaining: push `main`, `develop` and the
+`v0.2.0` tag, publish the draft release, crates.io, Bioconda PR (maintainer,
+`docs/RELEASING.md`).

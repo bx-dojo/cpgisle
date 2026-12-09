@@ -51,16 +51,26 @@ cargo run --release -- detect ucsc tests/data/planted.fa -f tsv
 scripts/make_fixtures.py                     # regenerate tests/data fixtures (deterministic)
 scripts/fetch_validation_data.sh [genome]    # needs network; data → validation/ (gitignored)
 scripts/validate_ucsc.sh [genome]            # M1 acceptance report (chr21+22, or whole hg38)
+scripts/validate_cpgcluster.sh [CHROM...]    # M3: cpgcluster vs CpGcluster.pl (perl, git)
+EMBOSS_BIN=… scripts/validate_window.sh [CHROM]  # M3: ggf/takai-jones vs EMBOSS, marceelrf/cpg
+scripts/validate_flanks.sh                   # M4: annotate flanks vs the bedtools recipe (hg38)
+scripts/validate_formats.sh                  # M5: FASTA/bgzip/2bit identical, tabix, profile vs Python (hg38)
+scripts/validate_chunking.sh                 # M6: identical output for every --chunk-size, scaling (hg38)
+scripts/validate_hmm.sh                      # M7: planted-island simulations, HMM on hg38, track → bigWig
+scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BED; score_islands.py scores calls
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
+EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, CpGIScan, marceelrf/cpg, EMBOSS, CpGcluster.pl
 ```
 
 ## Architecture (short)
 - `crates/cpgisle-core` — pure logic on `&[u8]`: sequence normalization, stats,
   `Detector` trait + algorithms (`ucsc`, `ggf`/`takai-jones` window, `cpgcluster`, `hmm`),
-  annotation (flanks, merge, cluster), per-contig pipeline, chunking.
+  annotation (flanks, merge, cluster), per-contig pipeline, chunking
+  (exact per-detector reconciliation, `rayon` on the caller's pool).
   **No file I/O, no clap.**
 - `crates/cpgisle-io` — format sniffing, readers (FASTA/gz/…, indexed FASTA,
-  2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph).
+  2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph), HMM
+  parameter files (TOML).
 - `crates/cpgisle` — binary: CLI, config validation, threaded runner
   (reader → bounded channel → rayon workers → ordered collector).
 - Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. Never reverse.

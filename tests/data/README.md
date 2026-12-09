@@ -15,3 +15,7 @@ Background: 40% GC, CpG-free. Islands: GC ~0.70, obs/exp ~1.
 | `lowercase.fa` | `lowercase` 3000 bp; island at `[1200, 1800)` in lowercase (disappears with `--mask soft`); non-ACGT bytes `R` @100, `Y` @101, `n` @500, `W` @2500, `-` @2501 (all become `N`) |
 | `crlf.fa` | CRLF line endings; `crlf1` 1000 bp with island at `[300, 700)`; `crlf2` 400 bp background |
 | `multi.fa` | `chrA` 2000 bp (header has a description), island `[800, 1300)`; `chrB` 800 bp background; `chrC` 50 bp background; `chrD` 2500 bp, islands `[300, 700)` and `[1500, 1900)` |
+| `genome.fa` (+ `.fai`) | `g1` 2600 bp (header has a description), islands `[500, 1100)`, `[1600, 2100)`; `g2` 700 bp background; `empty` 0 bp; `masked` 3000 bp, N at `[400, 500)`, islands `[1200, 1800)` (lowercase) and `[2300, 2700)`; `g3` 1250 bp, island `[100, 600)` |
+| `genome.fa.gz` (+ `.fai`, `.gzi`) | bgzip of `genome.fa` (1000-byte blocks) |
+| `genome.2bit` | `genome.fa` as 2bit (version 0, little-endian) |
+| `genome.fa.bz2`, `.xz`, `.zst` | `genome.fa` compressed with bzip2, xz, zstd |

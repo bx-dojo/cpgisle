@@ -4,7 +4,8 @@ Status: **agreed in planning session (2026-11-23)**. Items marked **[OPEN]** are
 listed in `docs/HANDOFF.md` → *Open questions*. Items marked **[VERIFY]** must be
 checked against the cited primary source before implementation.
 
-`cpgisle` is a working name (see HANDOFF open questions).
+`cpgisle` is the project name (decided 2026-11-29, HANDOFF; free on crates.io
+and Bioconda when checked on 2026-12-09).
 
 ---
 
@@ -36,8 +37,11 @@ checked against the cited primary source before implementation.
 ```
 cpgisle/
 ├── Cargo.toml                 # [workspace], shared lints/profile
-├── CLAUDE.md
-├── docs/                      # DESIGN, ALGORITHMS, MILESTONES, PRIOR_ART, HANDOFF
+├── README.md, CHANGELOG.md, CITATION.cff, LICENSE, CLAUDE.md
+├── docs/                      # DESIGN, ALGORITHMS, MILESTONES, PRIOR_ART, HANDOFF;
+│                              # user guide USAGE.md, BENCHMARKS.md, RELEASING.md, validation/
+├── .github/workflows/         # ci.yml (Linux), platforms.yml (release branches), release.yml (tags)
+├── packaging/bioconda/        # Bioconda recipe (M8)
 ├── crates/
 │   ├── cpgisle-core/          # pure logic, NO file I/O, no clap
 │   │   └── src/
@@ -49,22 +53,22 @@ cpgisle/
 │   │       │   ├── ucsc.rs
 │   │       │   ├── window.rs
 │   │       │   ├── cpgcluster.rs
-│   │       │   └── hmm.rs     # M7
+│   │       │   └── hmm.rs     # two-state HMM, Viterbi/posterior, fitting statistics (M7)
 │   │       ├── annotate/      # flanks (shores/shelves/open sea), merge, cluster
 │   │       ├── pipeline.rs    # per-contig processing: detect → postprocess → features
-│   │       └── chunk.rs       # M6 intra-contig chunking + reconciliation
+│   │       └── chunk.rs       # M6 piece splitting (exact reconciliation in each detector, §8.4)
 │   ├── cpgisle-io/            # readers & writers, format sniffing, compression
 │   │   └── src/
-│   │       ├── input/         # fasta.rs, indexed.rs, twobit.rs, sniff.rs
-│   │       └── output/        # bed.rs, ucsc.rs, tsv.rs, gff3.rs, json.rs, bedgraph.rs
+│   │       ├── input/         # fasta.rs, fai.rs, twobit.rs, bed.rs, sniff.rs
+│   │       ├── output/        # bed.rs, ucsc.rs, tsv.rs, gff3.rs, json.rs, profile.rs, track.rs, stats.rs
+│   │       └── hmm_params.rs  # HMM parameter files (TOML, §9.1)
 │   └── cpgisle/               # the binary: CLI (clap), scheduling, logging
 │       └── src/
 │           ├── main.rs
 │           ├── cli.rs
 │           └── run.rs         # producer → workers → ordered collector
 ├── tests/data/                # small synthetic fixtures (committed)
-├── scripts/                   # fetch_validation_data.sh, validate_ucsc.sh, simulate.py …
-└── benches/
+└── scripts/                   # fetch_validation_data.sh, validate_*.sh, bench_*.sh, simulate_islands.py …
 ```
 
 Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. `core` must never
@@ -90,11 +94,11 @@ depend on `io`. This keeps algorithms unit-testable on `&[u8]` slices.
 ## 4. Sequence model
 
 ```rust
-/// Normalized, read-only view of one contig (or chunk of one).
+/// Normalized, read-only view of one contig.
 pub struct ContigView<'a> {
     pub name: &'a str,
     pub seq: &'a [u8],     // normalized bytes: A C G T N only (uppercase)
-    pub offset: u64,       // 0 for whole contigs; chunk start for chunks (M6)
+    pub offset: u64,       // position of seq[0] in the contig (0: chunks are not views, §8.4)
     pub contig_len: u64,   // full contig length (for clipping flanks)
 }
 ```
@@ -135,7 +139,7 @@ pub struct Feature {
     pub side: Option<Side>,                 // shores/shelves
     pub parents: SmallVec<[u32; 2]>,        // island indices (within contig) for flanks/clusters
     pub members: u32,                       // clusters: number of islands
-    pub stats: Option<IslandStats>,         // islands (and merged islands), optionally flanks
+    pub stats: Option<IslandStats>,         // every feature when the sequence is known (not with --chrom-sizes)
     pub score: Option<f64>,                 // algorithm score (UCSC segment score, -log10 p, mean posterior)
     pub p_value: Option<f64>,               // CpGcluster
     pub algorithm: &'static str,
@@ -172,13 +176,19 @@ pub trait Detector: Send + Sync {
     fn needs_genome_stats(&self) -> bool { false }
     fn prepare(&mut self, _stats: &GenomeStats) -> Result<(), CoreError> { Ok(()) }
 
-    /// Detect islands in one contig (or chunk). Coordinates in the output are
+    /// Detect islands in one contig. Coordinates in the output are
     /// relative to `view.seq` (the pipeline adds `view.offset`).
     fn detect(&self, view: &ContigView) -> Result<DetectOutput, CoreError>;
 
-    /// Context (bp) a chunk needs on each side for correct results (M6).
-    /// `None` = detector cannot be chunked safely; run whole contigs.
-    fn chunk_overlap(&self) -> Option<u64> { None }
+    /// Exactly what `detect` returns, with the work split into pieces of
+    /// `chunk_size` positions run in parallel on the current rayon pool and
+    /// reconciled exactly (§8.4; decision 2026-12-08, replacing
+    /// `chunk_overlap()`). Default: no split.
+    fn detect_chunked(&self, view: &ContigView, chunk_size: u64)
+        -> Result<DetectOutput, CoreError> { self.detect(view) }
+
+    /// Judge arbitrary regions (merge rescoring, `--merge-refilter`, §7.2).
+    fn evaluator<'a>(&'a self, seq: &'a [u8]) -> Evaluator<'a>;
 }
 
 pub struct DetectOutput {
@@ -189,7 +199,9 @@ pub struct RawIsland { pub start: u64, pub end: u64, pub score: Option<f64>, pub
 
 pub enum ScoreTrack {
     Dense { start: u64, step: u32, values: Vec<f32> },  // written as bedGraph (run-length merged)
+    Runs(Vec<TrackRun>),  // piecewise constant (HMM posterior, rounded; M7, decision 2026-12-09)
 }
+pub struct TrackRun { pub start: u64, pub end: u64, pub value: f32 }
 ```
 
 `GenomeStats` is produced by a parallel pre-pass and is **mergeable** (associative
@@ -206,7 +218,9 @@ pub struct GenomeStats {
 Dispatch via `Box<dyn Detector>` (once per contig — negligible); inner loops are
 monomorphic.
 
-Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7).
+Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7:
+Durbin et al. two-state model; Viterbi or posterior decoding; the posterior
+track as `ScoreTrack::Runs`).
 `ggf` and `takai-jones` share one window engine (two procedures). Specs in
 `docs/ALGORITHMS.md`.
 
@@ -244,22 +258,33 @@ Algorithm (per contig, islands sorted):
    feature whose `parents` lists all source islands (default; this equals the
    common bedtools `slop | merge | subtract` recipe while keeping attribution).
    `side` is set when all contributing pieces share a side, otherwise `None`.
-   **[OPEN]** offer `--flank-overlap midpoint` (split at midpoint between islands).
+   **[OPEN]** offer `--flank-overlap midpoint` (split at midpoint between islands);
+   deferred past M4 (decision 2026-12-02).
 4. Open sea (optional) = contig minus islands ∪ shores ∪ shelves.
 
 ### 7.2 Merge
 `--merge-gap G`: islands whose gap `next.start - prev.end <= G` are replaced by
-their union. Stats recomputed. `--merge-refilter` re-applies the detector's
-acceptance thresholds to merged islands (if it has any) and keeps the originals
-when the merged region fails. Off by default. Merging changes the island set, so
-it runs **before** flanks and clustering.
+their union, left to right (each island joins the group before it). Stats are
+recomputed, and the detector rescores the merged region (`Detector::evaluator`:
+the `ucsc` segment score, the `cpgcluster` p-value; window detectors have no
+score). `--merge-refilter` re-applies the detector's acceptance filters to each
+merge; a merge that fails is not made and the island starts a new group
+(ALGORITHMS §5). Off by default; `annotate` has no detector, so it rejects
+`--merge-refilter` and merged islands there have no score. Overlapping islands
+(only possible in `annotate` input) always merge, even with `G = 0`. Merging
+changes the island set, so it runs **before** flanks and clustering.
 
 ### 7.3 Cluster
 `--cluster-gap D` (single linkage): consecutive islands with gap `<= D` form a
 cluster. Islands are **not** modified; a `Cluster` feature spanning first-start to
 last-end is emitted with `members` and `parents`. `--cluster-min-members K`
-(default 2) suppresses smaller groups. Cluster stats (optional) are computed over
-the whole span.
+(default 2, at least 1) suppresses smaller groups.
+
+### 7.4 Feature statistics (decision 2026-12-02)
+Every feature — islands, shores, shelves, open sea, clusters — gets
+`IslandStats` over its own span whenever the sequence is known (`detect`,
+`annotate --genome`). With `annotate --chrom-sizes` there is no sequence and the
+statistics columns are `.`.
 
 ---
 
@@ -288,24 +313,82 @@ reader thread ──(bounded channel, cap = 1)──▶ rayon workers (par_bridg
   measure in M2; consider `--decompress-threads` with bgzip later).
 
 ### 8.2 Random-access input (FASTA + .fai, bgzip + .fai/.gzi, 2bit)
-- Contig list known up front → schedule **largest first** (LPT) with
-  `par_iter` over contigs; each worker loads its own contig. Collector still
-  reorders by input order.
+- Used when **every** input supports random access (`feed.rs`); otherwise all
+  inputs are read by the sequential reader thread of §8.1, which reads only
+  the selected contigs of indexed inputs.
+- Contig list known up front → contigs are admitted (names, duplicates,
+  selection) exactly as in §8.1, then scheduled **largest first** (LPT): the
+  workers take the next contig from an atomic counter (`rayon` `broadcast`)
+  and load it themselves (one file handle per read). Resident sequences ≤
+  `threads`. The collector still reorders by input order, so output is
+  byte-identical to sequential reading.
+- If admission fails (duplicate name), nothing is processed: the error is the
+  only event.
 
 ### 8.3 Genome-stats pre-pass
-Only when `detector.needs_genome_stats()` and `--stats-scope genome` (default for
-CpGcluster). Random-access input: parallel pass over contigs. Sequential input:
+Only when `detector.needs_genome_stats()`, i.e. `cpgcluster --stats-scope genome`
+(the default is `contig`, as in the paper). Random-access input: parallel pass over contigs. Sequential input:
 read the file twice (gz re-decompression cost is acceptable); for stdin, error out
 with a hint to use `--stats-scope contig`.
 
-### 8.4 Intra-contig chunking (M6)
-Contigs longer than `--chunk-size` (default 10 Mb, `0` = off) are split into
-chunks with `detector.chunk_overlap()` context on each side. Each chunk *owns*
-islands whose start lies in its core region; islands touching the extended edge
-are re-detected over the union of the two neighbouring chunks (or the chunk is
-grown and retried). Exact strategy is designed in M6; the **acceptance test is
-byte-identical output vs `--chunk-size 0`** on hg38 and on adversarial synthetic
-sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
+### 8.4 Intra-contig chunking (M6; decisions 2026-12-08)
+A contig stays **whole in memory** (one resident sequence per worker, as in
+§8.1/§8.2); only the *work* on it is split into pieces of `--chunk-size`
+positions (default 10 Mb, `0` = off) that run in parallel on the same rayon
+pool (nested inside the contig job, so idle workers steal pieces of the big
+contigs). Pieces are reconciled **exactly** — no overlap context, no
+heuristics — so output is byte-identical for every chunk size (invariant 6).
+`rayon` is a dependency of `cpgisle-core` and `cpgisle-io` for this (it does
+no I/O). The earlier plan (`chunk_overlap()` context per chunk, re-detect at
+edges) was dropped: a maximal segment's existence can depend on sequence
+arbitrarily far away, and the Takai–Jones scan resumes where the previous
+island ended, so fixed context cannot be exact.
+
+What runs in pieces:
+- **Loading and normalization.** Random-access readers fill disjoint slices
+  of one buffer (`RandomAccess::read_normalized`): `.fai` FASTA and bgzip
+  (`.gzi`) compute each piece's byte range from the index and check its line
+  layout; 2bit decodes pieces after one header read. Each block is
+  normalized right after it is read. Sequentially read contigs are
+  normalized in pieces on the worker.
+- **Detection** (`Detector::detect_chunked`):
+  - `ucsc`: with prefix sums `P`, no maximal segment crosses a point `j`
+    where `P(j)` is a new running minimum (ALGORITHMS §1), and the reset
+    procedure resets there. Each piece is solved on its own while its sum and
+    minimum are gathered in the same pass; a sequential step over the piece
+    summaries finds which pieces contain new minima and their last one; the
+    piece's islands between its first and last new minimum are final, and
+    only the stretches between one piece's last and the next piece's first
+    new minimum are solved again.
+  - `ggf`: a window passes on its own bases; pieces unite their passing
+    windows, regions are united across piece boundaries, then filtered or
+    re-evaluated per region.
+  - `takai-jones`: each piece scans speculatively from its start, taking
+    islands whose first window starts in the piece. A step is determined by
+    its start, the first passing window at or after the scan position, so
+    the true scan adopts a piece's steps from the first one whose search
+    range contains the true position; only where the true position falls
+    inside a speculative island is the scan redone, until it meets a search
+    range. Joining (step 6) then runs over all islands.
+  - `cpgcluster`: the contig background (counts, distance histogram) is
+    counted in pieces and merged, adding the distance across each boundary;
+    clusters are grouped per piece (keeping each piece's first and last run)
+    and joined across boundaries.
+  - `hmm` (M7): segments (split at N runs longer than `--break-n`) are
+    independent and run in parallel. Viterbi within a segment is
+    sequential. Posterior decoding keeps forward and backward vectors at the
+    ends of the blocks of a fixed 65 536-position grid (both passes at the
+    same time), then recomputes blocks in parallel from their checkpoints,
+    repeating the sequential floating-point operations exactly
+    (ALGORITHMS §4.2). The same machinery gives Baum–Welch expected counts.
+- **Feature statistics, `stats`, `profile`.** Counts merge exactly
+  (`Composition::count_chunked` adds CpGs spanning boundaries); profile
+  windows are independent.
+
+Every split is property-tested against the unsplit computation at chunk
+sizes of 1–64 on random mosaics of CpG-rich, CpG-poor and N blocks, and
+end-to-end at chunk sizes 0/1/7/100/4096. `stats` and `annotate` use the
+default chunk size and have no option (performance only).
 
 ### 8.5 Determinism rules
 - No floating-point reduction whose order depends on scheduling (fold per contig,
@@ -321,15 +404,18 @@ sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
 | Format | Detection | Access | Crate (candidate) | Milestone |
 |---|---|---|---|---|
 | FASTA (plain) | first byte `>` | sequential | `needletail` | M1 |
-| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features) | M1 (gz), M5 (rest) |
+| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features `flate2`, `bzip2`, `xz2`, `zstd`) | M1 (gz), M5 (rest) |
 | stdin `-` | sniffed | sequential | `needletail` | M1 |
-| FASTA + `.fai` | index present | random | `noodles-fasta` | M5 |
-| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | `noodles-fasta`, `noodles-bgzf` | M5 |
-| 2bit | magic `0x1A412743` | random | `twobit` **[VERIFY crate quality]** | M5 |
+| FASTA + `.fai` | index present | random | own `.fai` reader | M5 |
+| bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | own `.fai` reader on `noodles-bgzf` | M5 |
+| 2bit | magic `0x1A412743` | random | own reader (versions 0 and 1) | M5 |
 | GenBank / EMBL | `LOCUS` / `ID` | sequential | `gb-io` | later / optional |
 
 - Format is sniffed from **content (magic bytes)**, not extension; `--input-format`
-  overrides.
+  overrides. Index files are found by name: `<path>.fai`, `<path>.gzi`
+  (samtools/htslib convention). An index that does not match its FASTA (line
+  lengths, record end) is an error asking to rebuild it, never a silently
+  wrong sequence. 2bit needs a file (not stdin).
 - Multiple input files allowed; contig names must be unique across all inputs
   (error otherwise, `--allow-duplicate-names` renames with suffix — optional).
 - Contig filters: `--contigs chr1,chr2`, `--contigs-file`, `--exclude-regex`,
@@ -339,15 +425,52 @@ sequences. Detectors returning `None` from `chunk_overlap()` are never chunked.
 Before adding any crate: check maintenance status, license compatibility
 (MIT/Apache/BSD), and that it builds offline in the target environment.
 
+Decided 2026-12-08 (M5):
+- **2bit**: own reader from the public format description (UCSC FAQ), not the
+  `twobit` crate: that crate supports only version 0 (32-bit offsets, so files
+  over 4 GB fail) and reads one byte per call. Ours handles versions 0 and 1 and
+  either byte order, and decodes N and soft-mask blocks (soft-masked bases
+  become lowercase, so `--mask soft` applies as for FASTA).
+- **noodles** is pinned to the newest releases that support the MSRV (1.85):
+  the latest releases need Rust 1.91. Revisit when the MSRV is raised (M8:
+  MSRV kept at 1.85 for 0.2.0, so the pin stays).
+
+### 9.1 HMM parameter files (M7; decisions 2026-12-09)
+TOML, read by `detect hmm --params` and written by `hmm-fit -o`
+(`cpgisle-io::hmm_params`, `toml` crate, no serde derive):
+
+```toml
+# comments (hmm-fit writes its settings and counts here)
+[transitions]
+island_length = 300        # mean lengths (bp), > 1
+background_length = 30000
+
+[island]                   # rows: previous base; columns: next base A C G T
+A = [0.180, 0.274, 0.426, 0.120]
+C = [0.171, 0.368, 0.274, 0.188]
+G = [0.161, 0.339, 0.375, 0.125]
+T = [0.079, 0.355, 0.384, 0.182]
+
+[background]
+A = [0.300, 0.205, 0.285, 0.210]   # … C, G, T
+```
+
+Every key is required, unknown keys are errors, probabilities must be
+positive, and a row must sum to 1 within 0.01; rows are rescaled to sum to 1
+(rows already within 1e-12 of 1 are kept as they are, so a written file reads
+back exactly; values are written in shortest round-trip form). An invalid
+file is a runtime error (exit 1) naming the file and the key.
+
 ---
 
 ## 10. Output formats and schemas
 
 Selected with `-f/--format`. Destination `-o/--output <path|->` (default stdout).
-Compression inferred from output extension: `.gz` → bgzip (via `noodles-bgzf`, so
-files are tabix-able). `--prefix P` writes one file per feature kind instead:
+Compression inferred from output extension: `.gz` or `.bgz` → bgzip (via
+`noodles-bgzf`, so files are tabix-able; applies to every subcommand's `-o`;
+`--prefix` files are uncompressed). `--prefix P` writes one file per feature kind instead:
 `P.islands.<ext>`, `P.shores.<ext>`, `P.shelves.<ext>`, `P.opensea.<ext>`,
-`P.clusters.<ext>`, `P.track.bedgraph`.
+`P.clusters.<ext>` (the HMM track has its own `--track PATH`).
 
 When multiple kinds go to one stream, formats with a type column use it; for BED
 the kind is encoded in `name`.
@@ -407,22 +530,59 @@ provenance line `## <provenance>` precedes the header (§10.8).
 `##gff-version 3`, 1-based closed coords, source `cpgisle`.
 - Island type `CpG_island` (Sequence Ontology SO:0000307).
 - Shores/shelves/open sea/cluster: types `CpG_shore`, `CpG_shelf`, `open_sea`,
-  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms.
-  **[OPEN]**
-- Attributes: `ID=…;Parent=…;cpg=…;gc=…;obs_exp=…;p_value=…`.
+  `CpG_island_cluster` with attribute `Note` explaining they are not SO terms
+  (decided 2026-12-08: readable in genome browsers; strict SO validators flag
+  them).
+- Attributes: `ID=…;Parent=…;side=…;members=…;cpg=…;gc=…;obs_exp=…;p_value=…;Note=…`
+  (`Parent` = the parent islands, as the TSV `parents` column; `members` for
+  clusters; statistics only when the sequence is known). Column 6 is the
+  detector score or `.`. A `# <provenance>` comment follows the version line.
+  Seqids outside `[a-zA-Z0-9.:^*$@!+_?-|]` are percent-encoded. With
+  `--prefix`, `Parent` may refer to IDs in the islands file.
 
 ### 10.5 `json` / `ndjson`
-`ndjson`: one object per feature (streaming-friendly). `json`: a single object
-`{ "tool": {...version, command line, parameters...}, "features": [...] }`.
-Field names identical to the TSV header.
+`ndjson`: one object per feature (streaming-friendly), nothing else (no
+provenance line, which would break the format). `json`: a single object
+`{"tool": {"name", "version", "provenance"}, "features": [...]}`, streamed;
+`provenance` is left out with `--no-header`. Field names identical to the TSV
+header; empty fields are `null`, `parents` is an array of IDs, floats keep full
+precision (shortest round-trip representation), unlike the rounded text
+formats.
 
 ### 10.6 `bedgraph`
 For `ScoreTrack`s (HMM posterior) and the `profile` subcommand (sliding-window
-GC / obs/exp / CpG density). Consecutive equal values are run-length merged.
+GC / obs/exp / CpG density). Consecutive equal values (as printed) are
+run-length merged; windows without a value are left out.
+
+`detect hmm --track PATH` (M7; decisions 2026-12-09): posterior P(island)
+per base with `--track-decimals` decimals (default 2; 1–4), touching bases
+with the same printed value in one line, contigs in input order, positions
+in long N runs (`--break-n`) left out. `.gz`/`.bgz` → bgzip; `-` = stdout
+(then the features need `-o` or `--prefix`). `--track-line` (shared with
+BED) writes `track type=bedGraph name="cpgisle_hmm" …` first. Workers
+render the text; the collector writes it in order. Checked with UCSC
+`bedGraphToBigWig` on hg38 (13 M lines at 2 decimals).
+
+### 10.6a `profile` (decisions 2026-12-08)
+- Windows `[s, s + W)` for `s = 0, step, 2·step, …` while the window fits;
+  `1 ≤ step ≤ W`; defaults `W = 200` (GGF's window), `step = W`. Contigs
+  shorter than `W` have no windows.
+- Metrics (`--metric`, default all): `gc` = (C+G)/ACGT, `obs-exp` (per
+  `--obs-exp-formula`, length = ACGT bases; 0 if C·G = 0), `cpg-density` =
+  CpGs per ACGT base, `cpg-count`. CpGs count when both bases are in the
+  window. All but `cpg-count` are undefined when fewer than half of the
+  window's bases are ACGT (`.` in TSV, left out of bedGraph).
+- TSV (default): `## <provenance>`, `#chrom start end <metric columns>`, full
+  window coordinates.
+- bedGraph: one metric, each window's value on its central step-wide tile
+  `[s + (W − step)/2, + step)`, so intervals tile without overlap; several
+  metrics need `--prefix P` (`P.<metric>.bedgraph`). `--track-line` writes
+  `track type=bedGraph …`. Floats 4 decimals, counts none.
 
 ### 10.7 Later
 bigBed / bigWig via the `bigtools` crate **[VERIFY]** (needs chrom sizes — we
-have them).
+have them); GenBank/EMBL input via `gb-io`. Both deferred from M5 (decided
+2026-12-08); BED and bedGraph output convert with `bedToBigBed`/`bedGraphToBigWig`.
 
 ### 10.8 Provenance
 Every text format except `bed`/`ucsc`/`bedgraph` starts with a header comment line
@@ -435,17 +595,42 @@ output path, so output stays byte-identical across them (invariant 6).
 
 ---
 
+### 10.9 `stats` table (`cpgisle stats`; decided 2026-12-01)
+```
+## <provenance>
+#chrom length acgt n c g cpg gc_fraction cpg_fraction obs_exp cpg_median_distance
+chr21  46709983 40088619 6621364 8185244 8226381 462299 0.4094 0.0115 0.2752 35
+…
+#total <same columns over all selected contigs>
+```
+One row per selected contig, in input order, then a `#total` comment line.
+`acgt = length − n`; `gc_fraction`, `cpg_fraction` and `obs_exp` are computed
+over the ACGT bases (unlike island statistics, which include N in the length),
+so assembly gaps do not dilute them. `cpg_median_distance` is the median
+distance between neighbouring CpGs (CpGcluster's default threshold, ALGORITHMS
+§3). Fractions have 4 decimals; a whole-number median has none. Undefined
+values (no ACGT bases, fewer than two CpGs) are `.`.
+
 ## 11. CLI
 
 ```
 cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional annotation)
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
-                                         # (stats need --genome; clipping needs sizes)
-cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table
-cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → bedGraph/TSV
-                 --window <BP> --step <BP> --metric <gc,obs-exp,cpg-density,cpg-count>
-cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
+                 Statistics/Sequence/Annotation/Output options as `detect`
+                 (no --merge-refilter); -t <N>
+cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table (§10.9)
+                 Statistics/Sequence options as `detect`; -o <PATH|->, --no-header, -t <N>
+cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → TSV/bedGraph (§10.6a)
+                 --window <BP> [200] --step <BP> [= window]
+                 --metric <gc,obs-exp,cpg-density,cpg-count> [all]
+                 -f <tsv|bedgraph> [tsv]  -o <PATH|->  --prefix <P> (bedGraph)
+                 --no-header  --track-line (bedGraph); Statistics/Sequence options;
+                 -t <N>  --chunk-size <BP> [10000000; 0 = off]
+cpgisle hmm-fit  --genome <SEQ> (--islands <BED> | --baum-welch) -o <TOML|->  # M7 (§9.1)
+                 --baum-welch: --params <TOML> [embedded] --max-iterations <N> [100]
+                 --tolerance <X> [1e-7 nats per base]; --pseudocount <X> [1]
+                 --break-n <BP> [1000]; Sequence options; -t <N> --chunk-size <BP>
 ```
 
 `cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...` — the algorithm is a required
@@ -459,27 +644,30 @@ lists only the options that apply.
 | algorithm | method (defaults) | comparisons |
 |---|---|---|
 | `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
-| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `>` GC, `>` O/E **[VERIFY]** |
-| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65 | `≥` all |
+| `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `≥` GC, `>` O/E |
+| `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65, ≥ 7 CpGs per window | `≥` length, `≥` GC, `≥` O/E |
 | `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
-| `hmm` | two-state HMM (M7) | — |
+| `hmm` | Durbin et al. 1998 two-state HMM (Table 3.1; mean lengths 300 / 30 000 bp, chosen by simulation); optional filters, default none | `≥` all (optional) |
 
 Comparisons are fixed per algorithm (as published); only the values are options.
 
 Options (grouped in `--help`):
 
 ```
-Thresholds            (ucsc, ggf, takai-jones; defaults per table above)
+Thresholds            (ucsc, ggf, takai-jones, hmm; defaults per table above)
       --min-length <BP>  --min-gc <FRAC>  --min-obs-exp <RATIO>
 Algorithm             (only the selected algorithm's options)
   ucsc:        --cg-score <INT> [17]  --non-cg-score <INT> [-1]
                --min-score <INT> [0]  --segment-mode <rt|reset> [rt]
   ggf:         --window <BP> [200]  --reevaluate
-  takai-jones: --window <BP> [200]
+  takai-jones: --window <BP> [200]  --min-cpg <N> [7]  (CpGs per window)
+               --join-gap <BP> [100]  (0 = never join)
   cpgcluster:  --distance-percentile <P> [50]  --max-p-value <P> [1e-5]
-               --stats-scope <genome|contig> [genome]
+               --stats-scope <contig|genome> [contig]
   hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]
                --min-post <P> [0.5]  --break-n <BP> [1000]  --track <PATH> (bedGraph)
+               --track-decimals <1-4> [2]; thresholds --min-length/--min-gc/
+               --min-obs-exp default 0 (no filter)
 Statistics
       --obs-exp-formula <ggf|saxonov>  [default: ggf]
 Sequence
@@ -496,7 +684,7 @@ Output
   -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
   -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line
 Performance
-  -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off] (M6)
+  -t, --threads <N> [0 = all]   --chunk-size <BP> [10000000; 0 = off]
 General
   -v/--verbose (repeatable)  -q/--quiet  --progress
 ```
@@ -505,6 +693,21 @@ Option validation happens in one place (`cli.rs` → `RunConfig`), producing
 actionable errors. Options of another algorithm are rejected by the parser
 (e.g. `detect ucsc --window 300`). `--config <TOML>` mirroring the CLI is a
 nice-to-have (later).
+
+`annotate` (M4): `--islands` is a BED file (`chrom start end`, further
+columns, blank, `#`, `track` and `browser` lines ignored; `-` = stdin; not
+compressed yet). Islands are sorted per contig; overlapping islands are an
+error suggesting `--merge-gap 0` (decision 2026-12-02). Output follows the
+reference's contig order: `--genome` is read like `detect` input (threaded;
+statistics for every feature), `--chrom-sizes` takes `name size` lines (a
+`.fai` works) and needs no sequence. Islands on contigs missing from the
+reference, or past a contig's end, are errors; contigs excluded by the
+selection options are skipped. The `algorithm` column is `.`.
+
+`--prefix P` writes `P.islands.<ext>` and one file per reported kind
+(`shores`, `shelves`, `opensea`, `clusters`); `<ext>` is `bed`, `tsv` or `txt`
+(`-f ucsc`). IDs and parents are the same as in single-stream output. `-f ucsc`
+lists islands only, so it is rejected together with flank or cluster options.
 
 Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 
@@ -547,7 +750,7 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 - Sequential input (plain/gzip FASTA, stdin): wall time within 15% of
   reader-only time at ≥ 4 threads — the single reader is the limit (M2: met).
 - Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling
-  (bounded by chr1 until M6) — checked in M5.
+  — M5: 7.5×; M6 (chunking, chr1 floor gone): 8.7× at 8, 12.4× at 16 threads.
 
 ---
 
@@ -556,13 +759,13 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | Purpose | Crate |
 |---|---|
 | CLI | `clap` (derive) |
-| Parallelism | `rayon`, `crossbeam-channel` |
+| Parallelism | `rayon` (binary, and core/io for chunking, §8.4), `crossbeam-channel` |
 | FASTA parsing | `needletail` |
-| Indexed FASTA, BGZF | `noodles-fasta`, `noodles-bgzf`, `noodles-core` |
-| 2bit | `twobit` |
+| BGZF (bgzip input with `.gzi`, bgzip output) | `noodles-bgzf` (pinned for MSRV 1.85, §9) |
+| Indexed FASTA (`.fai`), 2bit | own readers (§9) |
 | Big files | `bigtools` (M5+) |
 | Stats (neg. binomial, incomplete beta) | `statrs` |
-| Serialization | `serde`, `serde_json`, `toml` |
+| Serialization | `serde_json`; `toml` (M7, `cpgisle-io`: HMM parameter files; no `serde` derive needed) |
 | Small vectors | `smallvec` |
 | Errors | `thiserror`, `anyhow` |
 | Logging/progress | `tracing`, `tracing-subscriber`, `indicatif` |

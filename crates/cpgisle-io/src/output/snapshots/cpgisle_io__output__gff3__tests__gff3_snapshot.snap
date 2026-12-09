@@ -1,0 +1,13 @@
+---
+source: crates/cpgisle-io/src/output/gff3.rs
+assertion_line: 134
+expression: "render(OutputFormat::Gff3, WriterOptions\n{\n    provenance: Some(\"cpgisle TEST detect ucsc\".into()),\n    ..WriterOptions::default()\n})"
+---
+##gff-version 3
+# cpgisle TEST detect ucsc
+chr1	cpgisle	CpG_island	1	240	2041	.	.	ID=cgi_000001;cpg=120;gc=1.0000;obs_exp=2.0000
+chr1	cpgisle	CpG_island_cluster	1	1290	.	.	.	ID=cluster_000001;Parent=cgi_000001,cgi_000002;members=2;Note=CpG_island_cluster is not a Sequence Ontology term
+chr1	cpgisle	CpG_shore	241	1000	.	.	.	ID=shore_000001;Parent=cgi_000001,cgi_000002;Note=CpG_shore is not a Sequence Ontology term
+chr1	cpgisle	CpG_island	1001	1290	1500	.	.	ID=cgi_000002;cpg=115;gc=0.7931;obs_exp=2.5217;p_value=3.250e-7
+chr1	cpgisle	CpG_shelf	1291	1400	.	.	.	ID=shelf_000001;Parent=cgi_000002;side=south;Note=CpG_shelf is not a Sequence Ontology term
+chr2	cpgisle	CpG_island	6	300	17	.	.	ID=cgi_000003;cpg=117;gc=0.7966;obs_exp=2.5000
