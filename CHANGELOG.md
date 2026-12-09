@@ -4,6 +4,11 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- README: the web app link on its own line, first and in bold.
+
 ## [0.3.0] — 2026-12-09
 
 The web version: `detect` and `annotate` in the browser, and the project
@@ -98,6 +103,7 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.3.0...HEAD
 [0.3.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.0
 [0.2.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.2.0
 [0.1.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.1.0

@@ -6,8 +6,10 @@
 [![docs.rs](https://img.shields.io/docsrs/cpgisle-core?label=docs.rs)](https://docs.rs/cpgisle-core)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Website and documentation: <https://bx-dojo.github.io/cpgisle/>** ·
-**[Try it in the browser](https://bx-dojo.github.io/cpgisle/app/)** (no upload, no install)
+**▶ Try it in your browser: <https://bx-dojo.github.io/cpgisle/app/>** —
+nothing to install, and your files are not uploaded.
+
+Website and documentation: <https://bx-dojo.github.io/cpgisle/>
 
 Fast, multithreaded CpG island detection with several published algorithms
 behind one command line: the UCSC running score, the Gardiner-Garden &
