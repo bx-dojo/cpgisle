@@ -3,8 +3,8 @@
 //! ```toml
 //! # free comments
 //! [transitions]
-//! island_length = 1000        # mean island length (bp)
-//! background_length = 100000  # mean background length (bp)
+//! island_length = 300         # mean island length (bp)
+//! background_length = 30000   # mean background length (bp)
 //!
 //! [island]                    # rows: previous base; columns: next base A C G T
 //! A = [0.180, 0.274, 0.426, 0.120]
@@ -188,8 +188,8 @@ mod tests {
 
     const DURBIN: &str = "\
 [transitions]
-island_length = 1000
-background_length = 100000
+island_length = 300
+background_length = 30000
 
 [island]
 A = [0.180, 0.274, 0.426, 0.120]
@@ -225,8 +225,8 @@ T = [0.177, 0.239, 0.292, 0.292]
                 .unwrap_err()
                 .to_string()
         };
-        assert!(bad("island_length = 1000", "island_length = 1").contains("must be > 1"));
-        assert!(bad("island_length = 1000", "").contains("missing `island_length`"));
+        assert!(bad("island_length = 300", "island_length = 1").contains("must be > 1"));
+        assert!(bad("island_length = 300", "").contains("missing `island_length`"));
         assert!(bad("[background]", "[backgruond]").contains("unknown key `backgruond`"));
         assert!(bad("0.426, 0.120]", "0.426]").contains("expected 4 numbers"));
         assert!(bad("0.426, 0.120]", "0.426, 0.2]").contains("sum to"));

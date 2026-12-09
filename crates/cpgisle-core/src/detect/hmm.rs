@@ -15,12 +15,14 @@
 //! - `viterbi`: the most probable state path, in log space with the
 //!   running scores renormalized at every position; 2 bits of backpointers
 //!   per position. Ties go to the background state.
-//! - `posterior`: forward–backward with per-position normalization. The
-//!   forward and backward vectors are kept only at the ends of blocks of a
-//!   fixed grid ([`GRID`]); each block is then recomputed from its
-//!   checkpoints (in parallel when chunking is on). Recomputation repeats
-//!   exactly the operations of a sequential run, so the result is the same
-//!   for every `--chunk-size` and thread count (invariant 6).
+//! - `posterior`: forward–backward, rescaled by exact powers of two when
+//!   the vectors get small. The forward and backward vectors are kept only
+//!   at the ends of blocks of a fixed grid ([`GRID`]); each block is then
+//!   recomputed from its checkpoints (in parallel when chunking is on).
+//!   Recomputation repeats exactly the operations of a sequential run, so
+//!   the result is the same for every `--chunk-size` and thread count
+//!   (invariant 6). The track is the posterior rounded to
+//!   `track_decimals`, as runs.
 //! - Fitting: [`HmmCounts`] holds the sufficient statistics; they come from
 //!   labelled islands ([`count_labelled`], supervised) or as expected counts
 //!   from forward–backward ([`HmmModel::expected_counts`], one Baum–Welch
@@ -66,10 +68,13 @@ pub const DURBIN_BACKGROUND: Table = [
     [0.177, 0.239, 0.292, 0.292],
 ];
 
-/// Default mean island length (bp); not given by the book (ALGORITHMS §4.1).
-pub const DEFAULT_ISLAND_LENGTH: f64 = 1_000.0;
-/// Default mean length of the background between islands (bp).
-pub const DEFAULT_BACKGROUND_LENGTH: f64 = 100_000.0;
+/// Default mean island length (bp). The book gives no lengths; chosen on
+/// the planted-island simulations (best mean per-base MCC over a grid, which
+/// is flat within 0.01; ALGORITHMS §4.1, `docs/validation/hmm_m7.md`).
+pub const DEFAULT_ISLAND_LENGTH: f64 = 300.0;
+/// Default mean length of the background between islands (bp); chosen with
+/// [`DEFAULT_ISLAND_LENGTH`].
+pub const DEFAULT_BACKGROUND_LENGTH: f64 = 30_000.0;
 
 /// Positions per block of the posterior checkpoint grid. Fixed, so that the
 /// summation order of island scores does not depend on `--chunk-size`.

@@ -156,7 +156,7 @@ impl Detector for UcscDetector {
         self.detect_chunked(view, 0)
     }
 
-    /// Exact split at new minima of the running score ([`cuts`]): each piece
+    /// Exact split at new minima of the running score (`cuts`): each piece
     /// is solved on its own while its running sum and minimum are gathered
     /// in the same pass; the piece's islands between its first and last cut
     /// are final, and only the stretches between one piece's last cut and
