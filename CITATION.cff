@@ -8,6 +8,7 @@ authors:
   - given-names: Takaya
     family-names: Saito
 version: 0.2.0
+date-released: "2026-12-09"
 license: MIT
 repository-code: "https://github.com/bx-dojo/cpgisle"
 keywords:

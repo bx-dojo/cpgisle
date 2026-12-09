@@ -20,6 +20,8 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 #[derive(Debug, Parser)]
 #[command(
     name = "cpgisle",
+    // Usage lines say `cpgisle` on every platform (not `cpgisle.exe`).
+    bin_name = "cpgisle",
     version,
     propagate_version = true,
     after_help = "Documentation: https://github.com/bx-dojo/cpgisle/blob/main/docs/USAGE.md\n\

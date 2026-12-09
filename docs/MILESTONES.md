@@ -171,16 +171,17 @@ CpGIScan; everything is prepared here and published by the maintainer
 
 - [x] User documentation (`README.md` with examples per algorithm/format; `docs/USAGE.md`)
 - [x] Benchmarks vs `cpg_lh`, CpGIScan, `marceelrf/cpg` (+ EMBOSS, `CpGcluster.pl`) — `scripts/bench_tools.sh`, `docs/BENCHMARKS.md` M8
-- [ ] Cross-platform testing before the release (macOS, Linux aarch64; Windows if feasible) — CI is Linux-only until then
+- [x] Cross-platform testing before the release (macOS, Linux aarch64; Windows if feasible) — CI is Linux-only until then
   - [x] Local: `cargo check` and `cargo clippy -D warnings` of the whole workspace for `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin` (C compression libraries stubbed: no cross C compiler here; Docker/qemu unavailable)
-  - [ ] Test suite on real hardware: `.github/workflows/platforms.yml` (ubuntu-24.04-arm, macos-14, macos-13, windows-latest), runs when `release/0.2.0` is pushed
+  - [x] Test suite on real hardware: `.github/workflows/platforms.yml` (ubuntu-24.04-arm, macos-latest (arm64; x86_64 cross-built), windows-latest), runs when `release/0.2.0` is pushed. First run (2026-12-09): Linux aarch64 green; Windows failed only on help-text tests (`Usage: cpgisle.exe`, fixed with `bin_name`); `macos-14`/`macos-13` labels no longer offered, replaced by `macos-latest`. Second run (4a4d10c): green on Linux aarch64, macOS arm64 and Windows; all five release binaries build (`release.yml`), tests pass on the four native targets
 - [x] `cargo publish` readiness (`cargo publish --workspace --dry-run` passes; metadata, crate READMEs), binary releases (`.github/workflows/release.yml`: Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64 → draft GitHub release), Bioconda recipe (`packaging/bioconda/cpgisle`)
 - [x] Citation file (`CITATION.cff`, validated against the CFF 1.2.0 schema) and algorithm citations in `cpgisle detect <ALGORITHM> --help` and `docs/USAGE.md` (checked against Crossref)
 
 **Acceptance:** documentation and benchmarks committed; release artefacts
 prepared; platform tests green on the release branch before tagging.
-*Status (2026-12-09):* all prepared. `detect ucsc` gives the same islands as
+**Met 2026-12-09** (platform tests and release builds green on `release/0.2.0`). All prepared. `detect ucsc` gives the same islands as
 `cpg_lh` on all of hg38, apart from 2 that `cpg_lh` keeps at obs/exp exactly
 0.6 through single-precision rounding. It is 2.7× faster than `cpg_lh` on one
-thread and 29× faster on 16. Remaining: push `release/0.2.0` (platform CI),
-tag, publish, Bioconda PR, all by the maintainer (`docs/RELEASING.md`).
+thread and 29× faster on 16. Remaining: push `main`, `develop` and the
+`v0.2.0` tag, publish the draft release, crates.io, Bioconda PR (maintainer,
+`docs/RELEASING.md`).

@@ -18,7 +18,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04-arm, macos-14, macos-13, windows-latest]
+        # macos-latest is arm64; x86_64 macOS is cross-built there (below).
+        # (macos-14 and macos-13 are no longer offered to this repository.)
+        os: [ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,3 +33,8 @@ jobs:
           cargo build --release
           ./target/release/cpgisle detect ucsc -t 2 -f tsv tests/data/planted.fa
           ./target/release/cpgisle detect hmm -t 2 tests/data/genome.2bit
+      - name: Cross-build x86_64 macOS
+        if: runner.os == 'macOS'
+        run: |
+          rustup target add x86_64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin -p cpgisle
