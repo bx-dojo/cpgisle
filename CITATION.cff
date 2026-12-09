@@ -9,8 +9,18 @@ authors:
     family-names: Saito
 version: 0.3.0
 date-released: "2026-12-09"
+# Zenodo concept DOI: all versions, resolves to the latest.
+doi: 10.5281/zenodo.25026125
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25026125
+    description: All versions (resolves to the latest)
+  - type: doi
+    value: 10.5281/zenodo.25026127
+    description: Version 0.3.0
 license: MIT
 repository-code: "https://github.com/bx-dojo/cpgisle"
+url: "https://bx-dojo.github.io/cpgisle/"
 keywords:
   - bioinformatics
   - CpG island
