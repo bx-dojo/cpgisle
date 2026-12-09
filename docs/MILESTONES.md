@@ -211,3 +211,4 @@ tab; CI builds and smoke-tests the wasm; the app is deployed with the site.
 algorithm, format and annotation option gives the CLI's bytes; chr21 runs
 in Chrome as FASTA, gzip and 2bit in about 1 s (`ucsc`), the whole of
 hg38 (2bit) in 72 s, all identical to the CLI (BENCHMARKS M9).
+Released in **0.3.0** (`release/0.3.0`); the site and app deploy from `main`.

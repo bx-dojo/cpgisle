@@ -1,5 +1,5 @@
 {% set name = "cpgisle" %}
-{% set version = "0.2.0" %}
+{% set version = "0.3.0" %}
 
 package:
   name: {{ name }}
@@ -7,7 +7,8 @@ package:
 
 source:
   url: https://github.com/bx-dojo/cpgisle/archive/refs/tags/v{{ version }}.tar.gz
-  sha256: b772419f184caa360e8efbedb083b17c4839fad55d2b22f09e96d87dd10345c7
+  # sha256sum of the tag archive, filled in after the tag is pushed (docs/RELEASING.md)
+  sha256: 0000000000000000000000000000000000000000000000000000000000000000
 
 build:
   number: 0
