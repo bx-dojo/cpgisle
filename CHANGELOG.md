@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Zenodo archive: doi:10.5281/zenodo.25026125 (all versions) in
+  `CITATION.cff`, the README (badge, Citing) and the user guide.
+
 ### Changed
 - README: the web app link on its own line, first and in bold.
 - Documentation, comments and help texts no longer use em dashes or dashes

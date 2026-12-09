@@ -461,7 +461,9 @@ of hg38 (chr7:27,090,001–27,260,000); with `--mask soft`, `ucsc` finds the
 
 ## References
 
-Cite the software ([CITATION.cff](../CITATION.cff)) and the method you used:
+Cite the software (Zenodo,
+[doi:10.5281/zenodo.25026125](https://doi.org/10.5281/zenodo.25026125);
+[CITATION.cff](../CITATION.cff)) and the method you used:
 
 - **ucsc**: Larsen F, Gundersen G, Lopez R, Prydz H (1992). CpG islands as
   gene markers in the human genome. *Genomics* 13:1095–1107.
