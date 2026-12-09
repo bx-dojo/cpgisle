@@ -3,9 +3,12 @@ name: Release
 # Builds the release binaries when a version tag (v*) is pushed and attaches
 # them to a *draft* GitHub release, to be checked and published by hand
 # (docs/RELEASING.md). Linux binaries are built on Ubuntu 22.04 (glibc 2.35).
+# Release branches run the build matrix too (no release), so the build is
+# known to work before tagging.
 on:
   push:
     tags: ["v*"]
+    branches: ["release/**"]
 
 env:
   CARGO_TERM_COLOR: always
@@ -22,8 +25,8 @@ jobs:
         include:
           - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, test: true }
           - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, test: true }
-          - { target: aarch64-apple-darwin, os: macos-14, test: true }
-          - { target: x86_64-apple-darwin, os: macos-14, test: false }
+          - { target: aarch64-apple-darwin, os: macos-latest, test: true }
+          - { target: x86_64-apple-darwin, os: macos-latest, test: false }
           - { target: x86_64-pc-windows-msvc, os: windows-latest, test: true }
     runs-on: ${{ matrix.os }}
     steps:
@@ -39,7 +42,7 @@ jobs:
       - name: Package
         shell: bash
         run: |
-          name="cpgisle-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          name="cpgisle-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}"
           mkdir "$name"
           cp README.md LICENSE CHANGELOG.md CITATION.cff "$name/"
           if [[ "${{ matrix.target }}" == *windows* ]]; then
@@ -59,6 +62,7 @@ jobs:
   release:
     name: draft release
     needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

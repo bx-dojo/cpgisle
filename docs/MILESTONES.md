@@ -173,7 +173,7 @@ CpGIScan; everything is prepared here and published by the maintainer
 - [x] Benchmarks vs `cpg_lh`, CpGIScan, `marceelrf/cpg` (+ EMBOSS, `CpGcluster.pl`) — `scripts/bench_tools.sh`, `docs/BENCHMARKS.md` M8
 - [ ] Cross-platform testing before the release (macOS, Linux aarch64; Windows if feasible) — CI is Linux-only until then
   - [x] Local: `cargo check` and `cargo clippy -D warnings` of the whole workspace for `aarch64-unknown-linux-gnu`, `x86_64-pc-windows-gnu`, `aarch64-apple-darwin`, `x86_64-apple-darwin` (C compression libraries stubbed: no cross C compiler here; Docker/qemu unavailable)
-  - [ ] Test suite on real hardware: `.github/workflows/platforms.yml` (ubuntu-24.04-arm, macos-14, macos-13, windows-latest), runs when `release/0.2.0` is pushed
+  - [ ] Test suite on real hardware: `.github/workflows/platforms.yml` (ubuntu-24.04-arm, macos-latest (arm64; x86_64 cross-built), windows-latest), runs when `release/0.2.0` is pushed. First run (2026-12-09): Linux aarch64 green; Windows failed only on help-text tests (`Usage: cpgisle.exe`, fixed with `bin_name`); `macos-14`/`macos-13` labels no longer offered, replaced by `macos-latest`
 - [x] `cargo publish` readiness (`cargo publish --workspace --dry-run` passes; metadata, crate READMEs), binary releases (`.github/workflows/release.yml`: Linux x86_64/aarch64, macOS arm64/x86_64, Windows x86_64 → draft GitHub release), Bioconda recipe (`packaging/bioconda/cpgisle`)
 - [x] Citation file (`CITATION.cff`, validated against the CFF 1.2.0 schema) and algorithm citations in `cpgisle detect <ALGORITHM> --help` and `docs/USAGE.md` (checked against Crossref)
 

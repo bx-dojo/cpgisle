@@ -33,9 +33,10 @@ git checkout -b release/0.2.0 develop
 git push -u origin release/0.2.0
 ```
 
-This runs `ci.yml` (Linux x86_64: fmt, clippy, tests, MSRV) and
-`platforms.yml` (tests on Linux aarch64, macOS arm64 and x86_64, Windows).
-Fix failures on the release branch.
+This runs `ci.yml` (Linux x86_64: fmt, clippy, tests, MSRV),
+`platforms.yml` (tests on Linux aarch64, macOS arm64 and Windows; x86_64
+macOS cross-built) and the build matrix of `release.yml` (all five release
+binaries, no GitHub release). Fix failures on the release branch.
 
 ## 3. Merge and tag (maintainer)
 
