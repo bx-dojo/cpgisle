@@ -1,0 +1,32 @@
+[package]
+name = "cpgisle-web"
+description = "cpgisle in the browser: the detect and annotate pipeline compiled to WebAssembly"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+# Deployed with the website (DESIGN §16), not published.
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+# The command line of the binary (library target), without the C codecs.
+cpgisle = { path = "../cpgisle", default-features = false }
+cpgisle-core.workspace = true
+cpgisle-io.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

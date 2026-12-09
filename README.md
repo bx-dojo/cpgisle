@@ -1,5 +1,14 @@
 # cpgisle
 
+[![CI](https://github.com/bx-dojo/cpgisle/actions/workflows/ci.yml/badge.svg)](https://github.com/bx-dojo/cpgisle/actions/workflows/ci.yml)
+[![crates.io](https://img.shields.io/crates/v/cpgisle.svg)](https://crates.io/crates/cpgisle)
+[![Bioconda](https://img.shields.io/conda/vn/bioconda/cpgisle.svg)](https://bioconda.github.io/recipes/cpgisle/README.html)
+[![docs.rs](https://img.shields.io/docsrs/cpgisle-core?label=docs.rs)](https://docs.rs/cpgisle-core)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
+**Website and documentation: <https://bx-dojo.github.io/cpgisle/>** ·
+**[Try it in the browser](https://bx-dojo.github.io/cpgisle/app/)** (no upload, no install)
+
 Fast, multithreaded CpG island detection with several published algorithms
 behind one command line: the UCSC running score, the Gardiner-Garden &
 Frommer and Takai & Jones window criteria, CpGcluster and a two-state hidden
@@ -18,8 +27,11 @@ writes the common genomics formats.
 - **Formats**: FASTA (plain, gzip, bgzip, bzip2, xz, zstd, stdin), indexed
   FASTA (`.fai`, `.gzi`), 2bit. Output as BED, UCSC table, TSV, GFF3,
   JSON/NDJSON or bedGraph, optionally bgzip-compressed for tabix.
-- **Library**: the algorithms live in [`cpgisle-core`](crates/cpgisle-core)
-  (no I/O) and the readers/writers in [`cpgisle-io`](crates/cpgisle-io).
+- **Web version**: `detect` and `annotate` in the browser (WebAssembly), with
+  the same command line and byte-identical output; files stay on your
+  computer.
+- **Library**: the algorithms live in [`cpgisle-core`](https://docs.rs/cpgisle-core)
+  (no I/O) and the readers/writers in [`cpgisle-io`](https://docs.rs/cpgisle-io).
 
 ## Install
 

@@ -6,9 +6,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
+homepage.workspace = true
 readme = "../../README.md"
 keywords.workspace = true
 categories.workspace = true
+
+[features]
+default = ["xz", "zstd"]
+# xz- and zstd-compressed input (C libraries; off for the web build).
+xz = ["cpgisle-io/xz"]
+zstd = ["cpgisle-io/zstd"]
 
 [dependencies]
 anyhow.workspace = true
@@ -24,6 +31,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+# Parity test of the web version (tests/web.rs); not published.
+cpgisle-web = { path = "../cpgisle-web" }
 insta.workspace = true
 noodles-bgzf.workspace = true
 predicates.workspace = true

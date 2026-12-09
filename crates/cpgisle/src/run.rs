@@ -27,7 +27,7 @@ use cpgisle_core::pipeline::{
     ContigResult, PipelineOptions, Target, annotate_contig, process_contig,
 };
 use cpgisle_core::profile::profile_chunked;
-use cpgisle_core::region::{FeatureKind, IdAssigner};
+use cpgisle_core::region::IdAssigner;
 use cpgisle_core::seq::{ContigView, NormalizeReport};
 use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
 use cpgisle_io::hmm_params::{format_params, read_params};
@@ -42,12 +42,14 @@ use crossbeam_channel::Receiver;
 use indicatif::ProgressBar;
 use tracing::{debug, info, warn};
 
-use crate::config::{
+use crate::feed::{Event, Inputs, Work, produce, resolve_selection};
+use crate::progress;
+use cpgisle::config::{
     AnnotateConfig, FitMethod, HmmFitConfig, OutputConfig, OutputTarget, ProfileConfig,
     ProfileOutput, Reference, RunConfig, StatsConfig, TrackOutput,
 };
-use crate::feed::{Event, Inputs, Selection, Work, produce};
-use crate::progress;
+use cpgisle::report::{Level, Summary, check_bounds, check_overlaps, name_list};
+use cpgisle::select::Selection;
 
 /// Run `detect` with a validated configuration.
 ///
@@ -55,7 +57,7 @@ use crate::progress;
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     let mut detector = cfg.algorithm.with_model_file()?.detector()?;
-    let selection = Selection::resolve(&cfg.selection)?;
+    let selection = resolve_selection(&cfg.selection)?;
     let pool = worker_pool(cfg.threads)?;
     let src = Inputs {
         paths: &cfg.inputs,
@@ -116,7 +118,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
             (name.clone(), raw)
         })
         .collect();
-    let selection = Selection::resolve(&cfg.selection)?;
+    let selection = resolve_selection(&cfg.selection)?;
     match &cfg.reference {
         Reference::Genome { path, format, mask } => {
             let paths = [path.clone()];
@@ -152,7 +154,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
 /// contigs missing from the genome, an invalid fitted model, or write
 /// failure.
 pub fn hmm_fit(cfg: &HmmFitConfig) -> anyhow::Result<()> {
-    let selection = Selection::resolve(&cfg.selection)?;
+    let selection = resolve_selection(&cfg.selection)?;
     let pool = worker_pool(cfg.threads)?;
     let paths = [cfg.genome.clone()];
     let src = Inputs {
@@ -337,49 +339,6 @@ fn map_contigs<T: Send>(
     Ok(out)
 }
 
-/// Islands must not overlap unless they are merged (decision 2026-12-02).
-fn check_overlaps(bed: &IslandBed) -> anyhow::Result<()> {
-    for name in &bed.order {
-        if let Some(w) = bed.by_contig[name].windows(2).find(|w| w[1].0 < w[0].1) {
-            bail!(
-                "overlapping islands {name}:{}-{} and {name}:{}-{}; merge them with --merge-gap 0",
-                w[0].0,
-                w[0].1,
-                w[1].0,
-                w[1].1
-            );
-        }
-    }
-    Ok(())
-}
-
-/// `contig X` / `N contigs (A, B, … and M more)`: at most ten names.
-fn name_list<S: AsRef<str>>(names: &[S]) -> String {
-    let shown = names
-        .iter()
-        .take(10)
-        .map(AsRef::as_ref)
-        .collect::<Vec<_>>()
-        .join(", ");
-    match names.len() {
-        1 => format!("contig {shown}"),
-        n if n > 10 => format!("{n} contigs ({shown} and {} more)", n - 10),
-        n => format!("{n} contigs ({shown})"),
-    }
-}
-
-/// Error if an island ends beyond its contig.
-fn check_bounds(name: &str, islands: &[RawIsland], len: u64) -> anyhow::Result<()> {
-    if let Some(i) = islands.iter().find(|i| i.end > len) {
-        bail!(
-            "island {name}:{}-{} extends past the end of contig {name} ({len} bp)",
-            i.start,
-            i.end
-        );
-    }
-    Ok(())
-}
-
 /// Algorithm label of islands read from a BED file (an empty field).
 const EXTERNAL: &str = ".";
 
@@ -443,7 +402,7 @@ fn annotate_sizes(
         contig_idx += 1;
     }
     writer.finish().context("writing output")?;
-    sum.log();
+    log_summary(&sum);
     Ok(())
 }
 
@@ -537,7 +496,7 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
     if let Some(mut t) = track {
         t.flush().context("writing the track")?;
     }
-    summary.log();
+    log_summary(&summary);
     Ok(())
 }
 
@@ -547,7 +506,7 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
 /// # Errors
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
-    let selection = Selection::resolve(&cfg.selection)?;
+    let selection = resolve_selection(&cfg.selection)?;
     let pool = worker_pool(cfg.threads)?;
     let src = Inputs {
         paths: &cfg.inputs,
@@ -601,7 +560,7 @@ pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
 /// # Errors
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
-    let selection = Selection::resolve(&cfg.selection)?;
+    let selection = resolve_selection(&cfg.selection)?;
     let pool = worker_pool(cfg.threads)?;
     let src = Inputs {
         paths: &cfg.inputs,
@@ -886,46 +845,13 @@ impl Worker<'_> {
     }
 }
 
-/// Totals reported at the end of a run.
-#[derive(Debug, Default)]
-struct Summary {
-    contigs: u64,
-    bases: u64,
-    islands: u64,
-    /// Shores, shelves, open sea and clusters.
-    annotation: u64,
-    report: NormalizeReport,
-}
-
-impl Summary {
-    fn add(&mut self, len: u64, features: &[cpgisle_core::region::Feature]) {
-        let islands = features
-            .iter()
-            .filter(|f| f.kind == FeatureKind::Island)
-            .count() as u64;
-        self.contigs += 1;
-        self.bases += len;
-        self.islands += islands;
-        self.annotation += features.len() as u64 - islands;
-    }
-
-    fn log(&self) {
-        if self.report.other > 0 {
-            warn!(
-                "{} non-ACGTN characters (IUPAC codes, gaps, …) were treated as N",
-                self.report.other
-            );
+/// Log the end-of-run summary.
+fn log_summary(sum: &Summary) {
+    for (level, msg) in sum.messages() {
+        match level {
+            Level::Warn => warn!("{msg}"),
+            Level::Info => info!("{msg}"),
         }
-        if self.report.soft_masked > 0 {
-            info!(
-                "{} soft-masked bases were treated as N (--mask soft)",
-                self.report.soft_masked
-            );
-        }
-        info!(
-            "{} contigs, {} bp, {} islands, {} annotation features",
-            self.contigs, self.bases, self.islands, self.annotation
-        );
     }
 }
 

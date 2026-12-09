@@ -1,5 +1,6 @@
 //! Sequential FASTA reader (plain, gzip/bgzip, bzip2, xz, zstd, stdin) built
-//! on `needletail`.
+//! on `needletail`. xz and zstd need the crate features of the same names
+//! (default on).
 //!
 //! Records are handed out as read ([`RawContig`]); normalization
 //! ([`RawContig::normalize`]) is left to the caller so that it can run on
@@ -119,6 +120,16 @@ impl FastaReader {
             Sniffed::Fastq => {
                 return Err(unsupported("FASTQ input is not supported; expected FASTA"));
             }
+            Sniffed::Xz if !cfg!(feature = "xz") => {
+                return Err(unsupported(
+                    "xz-compressed input is not supported by this build (cpgisle-io feature `xz`)",
+                ));
+            }
+            Sniffed::Zstd if !cfg!(feature = "zstd") => {
+                return Err(unsupported(
+                    "zstd-compressed input is not supported by this build (cpgisle-io feature `zstd`)",
+                ));
+            }
             Sniffed::Unknown if format == InputFormat::Auto => {
                 return Err(IoError::Parse {
                     input: input.to_owned(),
@@ -226,6 +237,28 @@ mod tests {
         )?
         .map(|c| c.map(|c| c.normalize(MaskPolicy::Ignore)))
         .collect()
+    }
+
+    #[cfg(not(all(feature = "xz", feature = "zstd")))]
+    #[test]
+    fn codec_without_feature_is_a_clear_error() {
+        for (magic, feature, on) in [
+            (
+                &[0xfd, b'7', b'z', b'X', b'Z', 0, 0][..],
+                "xz",
+                cfg!(feature = "xz"),
+            ),
+            (
+                &[0x28, 0xb5, 0x2f, 0xfd, 0, 0][..],
+                "zstd",
+                cfg!(feature = "zstd"),
+            ),
+        ] {
+            if !on {
+                let e = read_bytes(magic).unwrap_err().to_string();
+                assert!(e.contains(&format!("feature `{feature}`")), "{e}");
+            }
+        }
     }
 
     #[test]

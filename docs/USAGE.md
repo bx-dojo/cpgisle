@@ -2,7 +2,10 @@
 
 This guide covers every subcommand and option and what the output looks like.
 `cpgisle <SUBCOMMAND> --help` (and `cpgisle detect <ALGORITHM> --help`) lists
-the options with their defaults; this document explains them. The exact
+the options with their defaults; `-h` lists only the common ones (the
+advanced options — detector internals, flank widths, merging and clusters,
+contig selection, output details, performance — are shown by `--help`). This
+document explains them. The exact
 algorithm definitions are in [ALGORITHMS.md](ALGORITHMS.md).
 
 - [Subcommands](#subcommands)
@@ -14,6 +17,7 @@ algorithm definitions are in [ALGORITHMS.md](ALGORITHMS.md).
 - [Composition: `stats` and `profile`](#composition-stats-and-profile)
 - [Performance](#performance)
 - [Logging, errors, exit codes](#logging-errors-exit-codes)
+- [Web version](#web-version)
 - [References](#references)
 
 ## Subcommands
@@ -243,7 +247,7 @@ A provenance line (tool version and every result-affecting parameter), then a
 header and one row per feature:
 
 ```
-## cpgisle 0.2.0 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
+## cpgisle 0.3.0 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
 #chrom	start	end	id	kind	side	parents	members	length	cpg	c	g	n	gc_fraction	cpg_fraction	obs_exp	score	p_value	algorithm
 planted	1200	1794	cgi_000001	island	.	.	.	594	72	205	207	0	0.6936	0.2424	1.0078	703	.	ucsc
 ```
@@ -423,6 +427,37 @@ Messages go to stderr; stdout carries only data. Exit codes: `0` success,
 parameter file), `2` usage error (unknown or conflicting options). Warnings
 (empty or all-N contigs, characters other than ACGTN, requested contigs not
 found) do not stop the run.
+
+## Web version
+
+<https://bx-dojo.github.io/cpgisle/app/> runs `detect` and `annotate` in
+the browser, compiled to WebAssembly. **Files are not uploaded**: they are
+read in slices from your computer, and the results are made there.
+
+1. Add files: drop them on the page, choose them, or paste a sequence.
+   FASTA (plain, gzip, bgzip, bzip2) and 2bit; xz and zstd are not supported
+   in the browser. For `annotate`, also the island BED and chrom sizes.
+2. Choose the algorithm (or `annotate`) and set its options. The form is
+   generated from the command line's own definition, so it has the same
+   options, defaults and help texts. The options `-h` leaves out are under
+   **Advanced options**, closed at first; its title counts the ones you
+   changed.
+3. The page shows the equivalent `cpgisle` command line. You can edit it
+   (paths name the files you added). **Run** runs exactly that command line.
+4. Results: the output files as downloads (`-o`, `--prefix`, `--track`;
+   without `-o` the output is `cpgisle.<format>`), the warnings and
+   information the CLI would log, a feature table, and a plot per contig
+   (islands, shores, shelves, clusters; GC fraction and obs/exp in up to
+   1000 bins). The table and plot hold up to 200 000 features; the downloads
+   have all of them.
+
+The output is byte-identical to the CLI's (tested in CI). The browser uses
+one thread, so large inputs take longer than with the CLI: hg38 chr21 takes
+about 1 s with `ucsc` and 4 s with `hmm`, and the whole of hg38 (2bit) about
+70 s with `ucsc` (`docs/BENCHMARKS.md`, M9). Memory is limited to 4 GB (the
+largest human chromosome works). **Load an example** loads the HOXA cluster
+of hg38 (chr7:27,090,001–27,260,000); with `--mask soft`, `ucsc` finds the
+37 islands of the UCSC track in this region.
 
 ## References
 

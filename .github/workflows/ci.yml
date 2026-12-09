@@ -52,3 +52,17 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.85
       - uses: Swatinem/rust-cache@v2
       - run: cargo check --workspace --all-targets
+
+  site:
+    name: website and web app
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/site-tools
+      - run: cargo clippy -p cpgisle-web --target wasm32-unknown-unknown -- -D warnings
+      - run: scripts/build_web.sh
+      - run: cargo build --release -p cpgisle
+      # The wasm build against the CLI, byte for byte (Node).
+      - run: node crates/cpgisle-web/tests/smoke.mjs target/web target/release/cpgisle
+      # The website with the app under app/; internal link check.
+      - run: scripts/build_site.sh

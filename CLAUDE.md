@@ -59,6 +59,9 @@ scripts/validate_chunking.sh                 # M6: identical output for every --
 scripts/validate_hmm.sh                      # M7: planted-island simulations, HMM on hg38, track → bigWig
 scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BED; score_islands.py scores calls
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
+scripts/build_web.sh                         # M9: web app (wasm32 + wasm-bindgen CLI, pinned version) → target/web
+node crates/cpgisle-web/tests/smoke.mjs target/web target/release/cpgisle  # wasm output == CLI output
+scripts/build_site.sh                        # website (mdBook) → target/book (+ app/ from target/web) + link check
 EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, CpGIScan, marceelrf/cpg, EMBOSS, CpGcluster.pl
 ```
 
@@ -72,8 +75,13 @@ EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, 
   2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph), HMM
   parameter files (TOML).
 - `crates/cpgisle` — binary: CLI, config validation, threaded runner
-  (reader → bounded channel → rayon workers → ordered collector).
-- Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. Never reverse.
+  (reader → bounded channel → rayon workers → ordered collector). Its
+  library target (`cli`, `config`, `select`, `report`) is shared with the web
+  version.
+- `crates/cpgisle-web` — the browser version (DESIGN §16): same command line,
+  sequential runner, wasm bindings, page in `www/`. Its output must stay
+  byte-identical to the CLI's (`crates/cpgisle/tests/web.rs`).
+- Dependency direction: `cpgisle-web` → `cpgisle` → `cpgisle-io` → `cpgisle-core`. Never reverse.
 
 ## Invariants (do not break)
 1. Coordinates are **0-based half-open `[start, end)`, `u64`** everywhere

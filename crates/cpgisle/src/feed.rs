@@ -12,23 +12,21 @@
 //!   `.fai`/`.gzi`, or 2bit): the contig list is known up front; workers read
 //!   their own contigs, largest first (LPT scheduling).
 //!
-//! Both ways admit contigs through [`Admission`], so names, duplicates,
+//! Both ways admit contigs through `Admission` (`select.rs`), so names, duplicates,
 //! selection and sequence numbers are identical.
 
-use std::collections::HashSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use anyhow::{Context, anyhow};
+use cpgisle::config::ContigSelection;
+use cpgisle::select::{Admission, AdmissionReport, Selection};
 use cpgisle_core::seq::{MaskPolicy, normalize_chunked};
 use cpgisle_io::input::{Contig, InputFormat, RandomAccess, RawContig, Source, open_source};
 use crossbeam_channel::Sender;
 use rayon::iter::{ParallelBridge, ParallelIterator};
-use regex::Regex;
 use tracing::{debug, info};
-
-use crate::config::ContigSelection;
 
 /// Input files and how to read them.
 pub struct Inputs<'a> {
@@ -97,126 +95,32 @@ pub enum Event<T> {
     Failed(anyhow::Error),
 }
 
-/// Resolved contig selection.
-pub struct Selection {
-    /// Requested names, in the order given, and as a set.
-    pub names: Option<(Vec<String>, HashSet<String>)>,
-    exclude: Option<Regex>,
-    pub min_length: u64,
+/// Resolve the contig selection, reading `--contigs-file` if given.
+///
+/// # Errors
+/// If the names file cannot be read.
+pub fn resolve_selection(sel: &ContigSelection) -> anyhow::Result<Selection> {
+    let text = match &sel.names_file {
+        Some(path) => Some(
+            fs::read_to_string(path)
+                .with_context(|| format!("reading --contigs-file {}", path.display()))?,
+        ),
+        None => None,
+    };
+    Ok(Selection::resolve(sel, text.as_deref()))
 }
 
-impl Selection {
-    pub fn resolve(sel: &ContigSelection) -> anyhow::Result<Self> {
-        let mut names: Option<Vec<String>> = sel.names.clone();
-        if let Some(path) = &sel.names_file {
-            let list = read_names_file(path)?;
-            names.get_or_insert_with(Vec::new).extend(list);
-        }
-        let names = names.map(|list| {
-            let mut seen = HashSet::new();
-            let ordered: Vec<String> = list
-                .into_iter()
-                .filter(|n| seen.insert(n.clone()))
-                .collect();
-            (ordered, seen)
-        });
-        Ok(Self {
-            names,
-            exclude: sel.exclude.clone(),
-            min_length: sel.min_length,
-        })
-    }
-
-    /// The name-based part of the selection (list and exclusion pattern).
-    pub fn accepts_name(&self, name: &str) -> bool {
-        self.names
-            .as_ref()
-            .is_none_or(|(_, set)| set.contains(name))
-            && self.exclude.as_ref().is_none_or(|re| !re.is_match(name))
-    }
-}
-
-/// One name per line; blank lines and `#` comments are ignored; anything after
-/// the first whitespace is ignored (so a `.fai` or chrom.sizes file works).
-fn read_names_file(path: &Path) -> anyhow::Result<Vec<String>> {
-    let text = fs::read_to_string(path)
-        .with_context(|| format!("reading --contigs-file {}", path.display()))?;
-    Ok(text
-        .lines()
-        .filter_map(|l| l.split_whitespace().next())
-        .filter(|n| !n.starts_with('#'))
-        .map(str::to_owned)
-        .collect())
-}
-
-/// Decides, contig by contig in input order, which contigs are processed.
-struct Admission<'a> {
-    sel: &'a Selection,
-    seen: HashSet<String>,
-    /// Requested names not seen yet.
-    remaining: Option<HashSet<String>>,
-    skipped: u64,
-    contig_idx: u32,
-}
-
-impl<'a> Admission<'a> {
-    fn new(sel: &'a Selection) -> Self {
-        Self {
-            sel,
-            seen: HashSet::new(),
-            remaining: sel.names.as_ref().map(|(_, set)| set.clone()),
-            skipped: 0,
-            contig_idx: 0,
-        }
-    }
-
-    /// `Some(contig_idx)` if the contig is processed, `None` if the selection
-    /// skips it.
-    ///
-    /// # Errors
-    /// If the name was seen before.
-    fn admit(&mut self, name: &str, len: u64, input: &str) -> anyhow::Result<Option<u32>> {
-        if !self.seen.insert(name.to_owned()) {
-            return Err(anyhow!(
-                "duplicate contig name '{name}' (in {input}); contig names must be unique across inputs"
-            ));
-        }
-        if !self.sel.accepts_name(name) || len < self.sel.min_length {
-            debug!("skipping contig {name} ({len} bp)");
-            self.skipped += 1;
-            return Ok(None);
-        }
-        if let Some(rem) = &mut self.remaining {
-            rem.remove(name);
-        }
-        self.contig_idx += 1;
-        Ok(Some(self.contig_idx - 1))
-    }
-
-    /// Every requested contig was found; nothing else is needed.
-    fn all_found(&self) -> bool {
-        self.remaining.as_ref().is_some_and(HashSet::is_empty)
-    }
-
-    fn done<T>(self, required: &[String]) -> Event<T> {
-        let missing = match (&self.sel.names, &self.remaining) {
-            (Some((ordered, _)), Some(rem)) => ordered
-                .iter()
-                .filter(|n| rem.contains(*n))
-                .cloned()
-                .collect(),
-            _ => Vec::new(),
-        };
-        let absent = required
-            .iter()
-            .filter(|n| self.sel.accepts_name(n) && !self.seen.contains(*n))
-            .cloned()
-            .collect();
-        Event::ReaderDone {
-            skipped: self.skipped,
-            missing,
-            absent,
-        }
+/// The end-of-input event for what `adm` saw.
+fn reader_done<T>(adm: Admission, required: &[String]) -> Event<T> {
+    let AdmissionReport {
+        skipped,
+        missing,
+        absent,
+    } = adm.done(required);
+    Event::ReaderDone {
+        skipped,
+        missing,
+        absent,
     }
 }
 
@@ -327,7 +231,7 @@ fn produce_indexed<T: Send>(
             }
         }
     }
-    other.push((seq_no, adm.done(required)));
+    other.push((seq_no, reader_done(adm, required)));
     for event in other {
         let _ = events.send(event);
     }
@@ -496,5 +400,5 @@ fn read_sequential<T>(
             emit(&mut seq_no, Event::EmptyInput(input));
         }
     }
-    emit(&mut seq_no, adm.done(required));
+    emit(&mut seq_no, reader_done(adm, required));
 }
