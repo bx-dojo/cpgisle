@@ -1,4 +1,4 @@
-# M3 validation — window detectors (`ggf`, `takai-jones`)
+# M3 validation: window detectors (`ggf`, `takai-jones`)
 
 Date: 2026-12-01 · cpgisle `feature/m3-detectors` · default parameters · hg38 chr21
 (uppercased, so soft-masking plays no role).

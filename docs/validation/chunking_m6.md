@@ -1,4 +1,4 @@
-# M6 validation — intra-contig chunking
+# M6 validation: intra-contig chunking
 
 Acceptance (MILESTONES M6): byte-identical output for all chunk sizes tested;
 measurable wall-time improvement on hg38 at ≥ 8 threads. Design: DESIGN §8.4;

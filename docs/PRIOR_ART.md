@@ -1,14 +1,14 @@
 # Prior art (survey, 2026-11-23)
 
 Purpose: inform algorithm choice, output conventions and validation oracles.
-**Reuse ideas and published methods only — no code.** Several of these tools are
+**Reuse ideas and published methods only, never code.** Several of these tools are
 GPL or carry restrictive licenses.
 
 ## Algorithm families and tools
 
 | Family | Tool | Language / form | Notes | Link |
 |---|---|---|---|---|
-| Running score / max segments | UCSC `cpg_lh` | C (kent source tree) | Produces the UCSC `cpgIslandExt` track: +17 per CG, −1 otherwise, maximal scoring segments, then GC ≥ 50%, length > 200, O/E > 0.6. Our main validation oracle. Licensed under UCSC terms — do not copy. | https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=cpgIslandExt |
+| Running score / max segments | UCSC `cpg_lh` | C (kent source tree) | Produces the UCSC `cpgIslandExt` track: +17 per CG, −1 otherwise, maximal scoring segments, then GC ≥ 50%, length > 200, O/E > 0.6. Our main validation oracle. Licensed under UCSC terms; do not copy. | https://genome.ucsc.edu/cgi-bin/hgTrackUi?db=hg38&g=cpgIslandExt |
 | Threshold / window | EMBOSS `cpgplot`, `cpgreport`, `newcpgreport`, `newcpgseek` | C, GPL | Classic window-based reports; useful black-box comparison for `window` mode. | https://bioweb.pasteur.fr/docs/modules/EMBOSS/6.6.0/nucleic_cpg_islands_group.html |
 | Threshold / window | CpGIScan | C++ | "Ultrafast" sliding-window tool parameterized by length, GC, O/E (defaults 500 bp / 55% / 0.65, the Takai–Jones values), multithreaded, GFF output. GPL-2.0; prebuilt 1.0 binaries in the repository (last change 2017). README cites Jian et al., Curr Bioinform 11:1–4 (2016). Black-box comparison only (M8, `docs/BENCHMARKS.md`). | https://github.com/jianzuoyi/CpGIScan |
 | Threshold / window | `marceelrf/cpg` | **Rust** | Only Rust CGI tool found. `finder` with GGF-1987 (default) and Takai–Jones-2002 presets or custom thresholds; `stats`, `profiler` subcommands; FASTA input; table/tsv/json output. Early stage (v0.1.0, 1 star), no license file seen, no multithreading/shores/merging mentioned. Black-box comparison only. | https://github.com/marceelrf/cpg |
@@ -34,7 +34,7 @@ GPL or carry restrictive licenses.
 - Larsen F, Gundersen G, Lopez R, Prydz H. CpG islands as gene markers in the human genome. *Genomics* 1992.
 - Takai D, Jones PA. Comprehensive analysis of CpG islands in human chromosomes 21 and 22. *PNAS* 2002.
 - Hackenberg M et al. CpGcluster: a distance-based algorithm for CpG-island detection. *BMC Bioinformatics* 7:446, 2006.
-- Hackenberg M et al. Prediction of CpG-island function: CpG clustering vs. sliding-window methods. *BMC Genomics* 11:327, 2010 — notes that window-based islands can spuriously merge distinct islands (relevant to our merge default = off).
+- Hackenberg M et al. Prediction of CpG-island function: CpG clustering vs. sliding-window methods. *BMC Genomics* 11:327, 2010. Notes that window-based islands can spuriously merge distinct islands (relevant to our merge default = off).
 - Saxonov S, Berg P, Brutlag DL. A genome-wide analysis of CpG dinucleotides in the human genome… *PNAS* 2006 (alternative O/E).
 - Ruzzo WL, Tompa M. A linear time algorithm for finding all maximal scoring subsequences. *ISMB* 1999.
 - Durbin R, Eddy S, Krogh A, Mitchison G. *Biological Sequence Analysis*. 1998 (ch. 3).
@@ -44,5 +44,5 @@ GPL or carry restrictive licenses.
 ## Gap our tool fills
 No existing tool combines: multiple algorithm families behind one CLI,
 multithreading, native shores/shelves/merge/cluster, many input/output formats,
-and a UCSC-compatible mode — and none of the actively usable ones is in Rust with
+and a UCSC-compatible mode, and none of the actively usable ones is in Rust with
 a permissive license.

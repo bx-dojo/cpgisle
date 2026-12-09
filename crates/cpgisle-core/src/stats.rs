@@ -7,10 +7,10 @@ use crate::chunk::{map_pieces, pieces};
 /// Formula for the observed/expected CpG ratio.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ObsExpFormula {
-    /// `cpg * length / (c * g)` — Gardiner-Garden & Frommer 1987 (used by UCSC).
+    /// `cpg * length / (c * g)`: Gardiner-Garden & Frommer 1987 (used by UCSC).
     #[default]
     Ggf,
-    /// `cpg / (((c + g) / 2)^2 / length)` — Saxonov, Berg & Brutlag 2006.
+    /// `cpg / (((c + g) / 2)^2 / length)`: Saxonov, Berg & Brutlag 2006.
     Saxonov,
 }
 

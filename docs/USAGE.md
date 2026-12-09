@@ -1,11 +1,11 @@
-# cpgisle — user guide
+# cpgisle: user guide
 
 This guide covers every subcommand and option and what the output looks like.
 `cpgisle <SUBCOMMAND> --help` (and `cpgisle detect <ALGORITHM> --help`) lists
-the options with their defaults; `-h` lists only the common ones (the
-advanced options — detector internals, flank widths, merging and clusters,
-contig selection, output details, performance — are shown by `--help`). This
-document explains them. The exact
+the options with their defaults; `-h` lists only the common ones, and `--help`
+adds the advanced ones (detector internals, flank widths, merging and
+clusters, contig selection, output details, performance). This document
+explains them. The exact
 algorithm definitions are in [ALGORITHMS.md](ALGORITHMS.md).
 
 - [Subcommands](#subcommands)

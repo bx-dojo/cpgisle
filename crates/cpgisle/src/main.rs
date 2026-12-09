@@ -1,4 +1,4 @@
-//! `cpgisle` — CpG island detection command-line tool.
+//! `cpgisle`: CpG island detection command-line tool.
 //!
 //! Exit codes: `0` success, `1` runtime/data error, `2` usage error.
 

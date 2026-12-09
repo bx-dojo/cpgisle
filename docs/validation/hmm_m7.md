@@ -1,4 +1,4 @@
-# M7 validation — `hmm` detector
+# M7 validation: `hmm` detector
 
 Acceptance (MILESTONES M7): simulation report committed; HMM runs on whole
 hg38 within memory bounds; tracks load in IGV/UCSC. Spec: ALGORITHMS §4;

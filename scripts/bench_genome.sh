@@ -18,7 +18,7 @@ threads=("$@")
 [ ${#threads[@]} -eq 0 ] && threads=(1 2 4 8 16)
 list=$(IFS=,; echo "${threads[*]}")
 
-[ -s "$DATA/hg38.fa.gz" ] || { echo "missing $DATA/hg38.fa.gz — run scripts/fetch_validation_data.sh genome" >&2; exit 1; }
+[ -s "$DATA/hg38.fa.gz" ] || { echo "missing $DATA/hg38.fa.gz; run scripts/fetch_validation_data.sh genome" >&2; exit 1; }
 if [ ! -s "$DATA/hg38.fa" ]; then
     echo "decompressing hg38.fa.gz → hg38.fa" >&2
     gzip -dc "$DATA/hg38.fa.gz" > "$DATA/hg38.fa.tmp" && mv "$DATA/hg38.fa.tmp" "$DATA/hg38.fa"
@@ -27,7 +27,7 @@ fi
 cargo build --release --quiet --manifest-path "$ROOT/Cargo.toml"
 BIN="$ROOT/target/release/cpgisle"
 
-echo "# cpgisle $("$BIN" --version | cut -d' ' -f2) — $(nproc) logical cores, $(uname -sr)"
+echo "# cpgisle $("$BIN" --version | cut -d' ' -f2), $(nproc) logical cores, $(uname -sr)"
 for input in hg38.fa hg38.fa.gz; do
     hyperfine --warmup 1 --runs 3 --parameter-list t "$list" \
         --command-name "$input -t {t}" \

@@ -4,10 +4,10 @@
 //!
 //! | content | index files | reader |
 //! |---|---|---|
-//! | 2bit | — | [`twobit::TwoBitFile`] (random access) |
+//! | 2bit | none | [`twobit::TwoBitFile`] (random access) |
 //! | plain FASTA | `<path>.fai` | [`fai::IndexedFasta`] (random access) |
 //! | bgzip FASTA | `<path>.fai` and `<path>.gzi` | [`fai::IndexedFasta`] (random access) |
-//! | FASTA, gzip/bzip2/xz/zstd, stdin | — | [`FastaReader`] (sequential) |
+//! | FASTA, gzip/bzip2/xz/zstd, stdin | none | [`FastaReader`] (sequential) |
 
 pub mod bed;
 pub mod fai;

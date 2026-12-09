@@ -1,4 +1,4 @@
-# cpgisle — Design
+# cpgisle: design
 
 Status: **agreed in planning session (2026-11-23)**. Items marked **[OPEN]** are
 listed in `docs/HANDOFF.md` → *Open questions*. Items marked **[VERIFY]** must be
@@ -66,7 +66,7 @@ cpgisle/
 │   │       └── hmm_params.rs  # HMM parameter files (TOML, §9.1)
 │   ├── cpgisle/               # the binary: CLI (clap), scheduling, logging
 │   │   └── src/
-│   │       ├── lib.rs         # library target (M9): cli, config, select, report — shared with cpgisle-web
+│   │       ├── lib.rs         # library target (M9, shared with cpgisle-web): cli, config, select, report
 │   │       ├── cli.rs, config.rs, select.rs, report.rs
 │   │       ├── main.rs
 │   │       └── run.rs, feed.rs # producer → workers → ordered collector
@@ -221,7 +221,7 @@ pub struct GenomeStats {
 }
 ```
 
-Dispatch via `Box<dyn Detector>` (once per contig — negligible); inner loops are
+Dispatch via `Box<dyn Detector>` (once per contig, negligible); inner loops are
 monomorphic.
 
 Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7:
@@ -238,7 +238,7 @@ sorted, non-overlapping, `0 <= start < end <= len`.
 ## 7. Per-contig pipeline
 
 All post-processing is **per contig** and happens in the worker while the sequence
-is resident — no cross-contig state except `GenomeStats` and the final ID counter.
+is resident. There is no cross-contig state except `GenomeStats` and the final ID counter.
 
 ```
 ContigView
@@ -287,7 +287,7 @@ last-end is emitted with `members` and `parents`. `--cluster-min-members K`
 (default 2, at least 1) suppresses smaller groups.
 
 ### 7.4 Feature statistics (decision 2026-12-02)
-Every feature — islands, shores, shelves, open sea, clusters — gets
+Every feature (islands, shores, shelves, open sea, clusters) gets
 `IslandStats` over its own span whenever the sequence is known (`detect`,
 `annotate --genome`). With `annotate --chrom-sizes` there is no sequence and the
 statistics columns are `.`.
@@ -342,8 +342,8 @@ A contig stays **whole in memory** (one resident sequence per worker, as in
 §8.1/§8.2); only the *work* on it is split into pieces of `--chunk-size`
 positions (default 10 Mb, `0` = off) that run in parallel on the same rayon
 pool (nested inside the contig job, so idle workers steal pieces of the big
-contigs). Pieces are reconciled **exactly** — no overlap context, no
-heuristics — so output is byte-identical for every chunk size (invariant 6).
+contigs). Pieces are reconciled **exactly** (no overlap context, no
+heuristics), so output is byte-identical for every chunk size (invariant 6).
 `rayon` is a dependency of `cpgisle-core` and `cpgisle-io` for this (it does
 no I/O). The earlier plan (`chunk_overlap()` context per chunk, re-detect at
 edges) was dropped: a maximal segment's existence can depend on sequence
@@ -423,7 +423,7 @@ default chunk size and have no option (performance only).
   lengths, record end) is an error asking to rebuild it, never a silently
   wrong sequence. 2bit needs a file (not stdin).
 - Multiple input files allowed; contig names must be unique across all inputs
-  (error otherwise, `--allow-duplicate-names` renames with suffix — optional).
+  (error otherwise; an optional `--allow-duplicate-names` renames with a suffix).
 - Contig filters: `--contigs chr1,chr2`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`.
 - Must handle: CRLF line endings, empty records, very long lines, lowercase, IUPAC.
@@ -586,8 +586,8 @@ render the text; the collector writes it in order. Checked with UCSC
   `track type=bedGraph …`. Floats 4 decimals, counts none.
 
 ### 10.7 Later
-bigBed / bigWig via the `bigtools` crate **[VERIFY]** (needs chrom sizes — we
-have them); GenBank/EMBL input via `gb-io`. Both deferred from M5 (decided
+bigBed / bigWig via the `bigtools` crate **[VERIFY]** (needs chrom sizes, which we
+have); GenBank/EMBL input via `gb-io`. Both deferred from M5 (decided
 2026-12-08); BED and bedGraph output convert with `bedToBigBed`/`bedGraphToBigWig`.
 
 ### 10.8 Provenance
@@ -639,7 +639,7 @@ cpgisle hmm-fit  --genome <SEQ> (--islands <BED> | --baum-welch) -o <TOML|->  # 
                  --break-n <BP> [1000]; Sequence options; -t <N> --chunk-size <BP>
 ```
 
-`cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...` — the algorithm is a required
+`cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...`: the algorithm is a required
 subcommand (decided 2026-11-30, replacing `-a/--algorithm` and `--preset`). Each
 algorithm has its own options, and **every default is the value of the
 algorithm's original publication**; any parameter can be overridden, so e.g.
@@ -654,7 +654,7 @@ options carry clap's `hide_short_help` (decision 2026-12-09; the web form,
 | `ucsc` | running score +17/−1, maximal segments; length 200, GC 0.5, O/E 0.6 | `>` all |
 | `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `≥` GC, `>` O/E |
 | `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65, ≥ 7 CpGs per window | `≥` length, `≥` GC, `≥` O/E |
-| `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
+| `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | none |
 | `hmm` | Durbin et al. 1998 two-state HMM (Table 3.1; mean lengths 300 / 30 000 bp, chosen by simulation); optional filters, default none | `≥` all (optional) |
 
 Comparisons are fixed per algorithm (as published); only the values are options.
@@ -732,7 +732,7 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 
 ---
 
-## 13. Testing strategy (summary — details in MILESTONES)
+## 13. Testing strategy (summary; details in MILESTONES)
 
 1. **Unit tests** per algorithm on tiny hand-computed sequences.
 2. **Property tests** (`proptest`): output invariants; stats consistency;
@@ -756,13 +756,13 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 - Peak RSS ≤ (threads + 2) × largest contig + small overhead (≈ 2.5 GB bound at
   8 threads for hg38 before chunking; M2: 1.04 GB).
 - Sequential input (plain/gzip FASTA, stdin): wall time within 15% of
-  reader-only time at ≥ 4 threads — the single reader is the limit (M2: met).
-- Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling
-  — M5: 7.5×; M6 (chunking, chr1 floor gone): 8.7× at 8, 12.4× at 16 threads.
+  reader-only time at ≥ 4 threads, where the single reader is the limit (M2: met).
+- Scaling: ≥ 5× speedup at 8 threads on random-access input with LPT scheduling.
+  Met: 7.5× in M5; 8.7× at 8 and 12.4× at 16 threads in M6 (chunking removed the chr1 floor).
 
 ---
 
-## 15. Crate shortlist (candidates — verify before adding)
+## 15. Crate shortlist (candidates; verify before adding)
 
 | Purpose | Crate |
 |---|---|
@@ -804,7 +804,7 @@ browser.
 - **Reading.** The page's worker reads slices of a `File` synchronously
   (`FileReaderSync`) through an imported function; the Rust side sees a
   `Read + Seek` stream. FASTA is streamed (plain, gzip/bgzip, bzip2; xz and
-  zstd are C libraries and are not built for wasm — `cpgisle-io` features
+  zstd are C libraries and are not built for wasm: `cpgisle-io` features
   `xz`, `zstd`); 2bit is read by random access (`ByteSource`). Indexed FASTA
   is not needed (streaming is as fast in one thread).
 - **Execution.** One thread (GitHub Pages cannot send the COOP/COEP headers

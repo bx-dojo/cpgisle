@@ -36,7 +36,7 @@ else
     for c in "${chroms[@]}"; do inputs+=("$DATA/$c.fa.gz"); done
 fi
 for f in "${inputs[@]}"; do
-    [ -s "$f" ] || { echo "missing $f — run scripts/fetch_validation_data.sh" >&2; exit 1; }
+    [ -s "$f" ] || { echo "missing $f; run scripts/fetch_validation_data.sh" >&2; exit 1; }
 done
 
 echo "# cpgisle vs UCSC hg38 ($list)"
