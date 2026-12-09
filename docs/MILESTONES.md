@@ -185,3 +185,29 @@ prepared; platform tests green on the release branch before tagging.
 thread and 29× faster on 16. Remaining: push `main`, `develop` and the
 `v0.2.0` tag, publish the draft release, crates.io, Bioconda PR (maintainer,
 `docs/RELEASING.md`).
+
+---
+
+## M9 — Web version (WebAssembly)
+Decisions 2026-12-09: same repository, new crate `crates/cpgisle-web`
+(`publish = false`), deployed with the website at `/cpgisle/app/`; output
+written by the `cpgisle-io` writers (byte-identical to the CLI), so
+`cpgisle-io` gets cargo features for the C codecs; `wasm-bindgen` approved
+(DESIGN §15); scope: detect + download, shores/shelves/merge/clusters and
+`annotate`, a plot, 2bit input. Design: DESIGN §16.
+
+- [x] `cpgisle-io`: features `xz` and `zstd` (default on; the only C code); without them, xz/zstd input gives a clear error. 2bit reader over any re-openable byte source (`ByteSource`), not only a path
+- [x] `cpgisle` package: library target with the command-line definition and validation (`cli`, `config`, contig selection) shared with the web app; binary unchanged (plus `report`: shared checks and end-of-run messages)
+- [x] `cpgisle-web`: sequential runner for `detect` and `annotate` on files supplied by the page (read in slices, never loaded whole); results, warnings, per-contig plot data
+- [x] Parity test (`crates/cpgisle/tests/web.rs`, 7 tests; a deliberately corrupted output makes 5 fail): the web runner's output is byte-identical to the CLI's on the fixtures for every algorithm, format and annotation option
+- [x] Page (`crates/cpgisle-web/www/`, no npm): add files or paste a sequence; form generated from the CLI definition; editable command line; runs in a Web Worker with progress; table, plot, downloads; example: hg38 HOXA cluster (37 islands = UCSC track). Checked end to end in headless Chrome over CDP
+- [x] Build (`scripts/build_web.sh`), CI (`website and web app` job: wasm clippy, build, Node smoke test `crates/cpgisle-web/tests/smoke.mjs`, site link check), deployment with the website (`pages.yml`; tools in `.github/actions/site-tools`)
+- [x] Docs: USAGE (web version), README, DESIGN §2/§15/§16, BENCHMARKS M9, CHANGELOG, website page
+
+**Acceptance:** the web app runs every algorithm on the fixtures with output
+identical to the CLI; hg38 chr21 (FASTA, gzip, 2bit) runs in a browser
+tab; CI builds and smoke-tests the wasm; the app is deployed with the site.
+**Met 2026-12-09** (locally; CI and deployment run when pushed). Every
+algorithm, format and annotation option gives the CLI's bytes; chr21 runs
+in Chrome as FASTA, gzip and 2bit in about 1 s (`ucsc`), the whole of
+hg38 (2bit) in 72 s, all identical to the CLI (BENCHMARKS M9).

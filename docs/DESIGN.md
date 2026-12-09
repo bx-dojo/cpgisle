@@ -42,7 +42,7 @@ cpgisle/
 │                              # user guide USAGE.md, BENCHMARKS.md, RELEASING.md, validation/
 ├── .github/workflows/         # ci.yml (Linux), platforms.yml (release branches), release.yml (tags),
 │                              # pages.yml (website from main)
-├── book/                      # website (mdBook): pages include README, CHANGELOG, docs/
+├── book/                      # website (mdBook): pages include README, CHANGELOG, docs/; app/ = web version (§16)
 ├── packaging/bioconda/        # Bioconda recipe (M8)
 ├── crates/
 │   ├── cpgisle-core/          # pure logic, NO file I/O, no clap
@@ -64,17 +64,21 @@ cpgisle/
 │   │       ├── input/         # fasta.rs, fai.rs, twobit.rs, bed.rs, sniff.rs
 │   │       ├── output/        # bed.rs, ucsc.rs, tsv.rs, gff3.rs, json.rs, profile.rs, track.rs, stats.rs
 │   │       └── hmm_params.rs  # HMM parameter files (TOML, §9.1)
-│   └── cpgisle/               # the binary: CLI (clap), scheduling, logging
-│       └── src/
-│           ├── main.rs
-│           ├── cli.rs
-│           └── run.rs         # producer → workers → ordered collector
+│   ├── cpgisle/               # the binary: CLI (clap), scheduling, logging
+│   │   └── src/
+│   │       ├── lib.rs         # library target (M9): cli, config, select, report — shared with cpgisle-web
+│   │       ├── cli.rs, config.rs, select.rs, report.rs
+│   │       ├── main.rs
+│   │       └── run.rs, feed.rs # producer → workers → ordered collector
+│   └── cpgisle-web/           # WebAssembly build for the browser (M9, §16; not published)
+│       ├── src/               # run.rs (sequential runner), files.rs, schema.rs, wasm.rs (bindings)
+│       └── www/               # the page: index.html, app.js, worker.js, style.css, examples/
 ├── tests/data/                # small synthetic fixtures (committed)
 └── scripts/                   # fetch_validation_data.sh, validate_*.sh, bench_*.sh, simulate_islands.py …
 ```
 
-Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. `core` must never
-depend on `io`. This keeps algorithms unit-testable on `&[u8]` slices.
+Dependency direction: `cpgisle-web` → `cpgisle` (library target) → `cpgisle-io` →
+`cpgisle-core`. `core` must never depend on `io`. This keeps algorithms unit-testable on `&[u8]` slices.
 
 ---
 
@@ -773,8 +777,47 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | Logging/progress | `tracing`, `tracing-subscriber`, `indicatif` |
 | Testing | `proptest`, `insta`, `assert_cmd`, `predicates`, `tempfile`, `criterion` (0.7: 0.8 needs Rust 1.86 > MSRV) |
 | Contig name patterns | `regex` (approved 2026-11-30 for `--exclude-regex`) |
+| WebAssembly bindings | `wasm-bindgen` (approved 2026-12-09; `cpgisle-web` only, §16) |
 
 Licensing rule: permissive licenses only. **Do not copy or port code from UCSC
 kent (`cpg_lh.c`), EMBOSS (GPL), or other tools.** Implement from the published
 method descriptions in `docs/ALGORITHMS.md`; use other tools only as black-box
 oracles for validation.
+
+## 16. Web version (M9; decisions 2026-12-09)
+
+`crates/cpgisle-web` compiles the pipeline to WebAssembly for a static page
+(`/cpgisle/app/` on the website). Nothing is uploaded: the files stay in the
+browser.
+
+- **Same command line.** The page builds a `cpgisle` command line and the web
+  crate parses it with the CLI's own clap definition and validation (the
+  `cpgisle` package's library target: `cli`, `config`). Defaults, error
+  messages and the provenance header are therefore those of the CLI. Supported
+  subcommands: `detect` and `annotate`; the others answer with an error.
+- **Files by name.** Paths on the command line (inputs, `--islands`,
+  `--genome`, `--chrom-sizes`, `--params`, `--contigs-file`) name files the
+  user added to the page. Outputs (`-o`, `--prefix`, `--track`) become
+  downloads; `.gz`/`.bgz` names are bgzip-compressed as in the CLI.
+- **Reading.** The page's worker reads slices of a `File` synchronously
+  (`FileReaderSync`) through an imported function; the Rust side sees a
+  `Read + Seek` stream. FASTA is streamed (plain, gzip/bgzip, bzip2; xz and
+  zstd are C libraries and are not built for wasm — `cpgisle-io` features
+  `xz`, `zstd`); 2bit is read by random access (`ByteSource`). Indexed FASTA
+  is not needed (streaming is as fast in one thread).
+- **Execution.** One thread (GitHub Pages cannot send the COOP/COEP headers
+  that shared-memory threads need; `rayon` runs on the calling thread).
+  Contigs are processed one at a time in input order, with the same pipeline
+  (`process_contig` / `annotate_contig`), ID assignment and writers as the
+  CLI, so output is byte-identical (tested in CI). Memory: one contig plus
+  its results; wasm32 limits memory to 4 GB, so the largest human chromosome
+  works but `--chunk-size` (default) matters for `hmm`.
+- **Interface.** Plain HTML/CSS/JavaScript (no npm, no bundler); the form is
+  generated from the clap definition (argument names, help, defaults, possible
+  values), and the command line is shown and editable. Results: messages,
+  a feature table, a per-contig plot (features and binned GC / obs/exp), and
+  downloads.
+- **Build.** `cargo build -p cpgisle-web --target wasm32-unknown-unknown`,
+  then `wasm-bindgen --target web` (CLI version pinned to the crate version),
+  by `scripts/build_web.sh`; `scripts/build_site.sh` puts the app under
+  `app/` of the website.
