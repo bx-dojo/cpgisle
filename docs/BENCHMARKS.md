@@ -140,3 +140,26 @@ workers render the text and bgzip blocks are compressed in parallel:
 | TSV, all four metrics (712 MB) | 23.7 s | 10.4 s |
 | TSV, all four metrics, `.gz` | 39.9 s | 13.7 s |
 | bedGraph, `gc` | 13.8 s | 8.8 s |
+
+## M7 — 2026-12-09: `hmm`
+
+Same machine, `hg38.fa` + `.fai`, `--mask soft`, 16 threads, single runs
+(`scripts/validate_hmm.sh`; details in `docs/validation/hmm_m7.md`):
+
+| run | wall time | peak RSS |
+|---|---:|---:|
+| `detect ucsc` (reference) | 1.43 s | 2284 MB |
+| `detect hmm` (Viterbi) | 2.96 s | 2461 MB |
+| `detect hmm --decode posterior` | 8.67 s | 2492 MB |
+| `detect hmm --track t.bedgraph` (19 M lines) | 11.71 s | 2752 MB |
+| `hmm-fit --islands` (UCSC unmasked track) | 2.3 s | 2.6 GB |
+| `hmm-fit --baum-welch` (22 iterations) | 177 s | 2573 MB |
+
+Single thread, chr1: Viterbi 2.84 s, posterior 8.6 s (ucsc 1.27 s). Each
+sequential step of the recurrences costs about 11 ns here: Viterbi is one
+pass with 2-bit backpointers; the posterior needs four passes (forward and
+backward checkpoints, then both again per block) — an earlier version with
+a division and a logarithm per base was 9.4 s. Interleaving several blocks'
+recurrences in one loop would overlap their latencies; not done (no
+performance target for the HMM). Writing the track costs about 3 s of
+formatting on top of the posterior.

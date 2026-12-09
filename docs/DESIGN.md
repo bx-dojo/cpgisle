@@ -49,14 +49,15 @@ cpgisle/
 │   │       │   ├── ucsc.rs
 │   │       │   ├── window.rs
 │   │       │   ├── cpgcluster.rs
-│   │       │   └── hmm.rs     # M7
+│   │       │   └── hmm.rs     # two-state HMM, Viterbi/posterior, fitting statistics (M7)
 │   │       ├── annotate/      # flanks (shores/shelves/open sea), merge, cluster
 │   │       ├── pipeline.rs    # per-contig processing: detect → postprocess → features
 │   │       └── chunk.rs       # M6 piece splitting (exact reconciliation in each detector, §8.4)
 │   ├── cpgisle-io/            # readers & writers, format sniffing, compression
 │   │   └── src/
-│   │       ├── input/         # fasta.rs, indexed.rs, twobit.rs, sniff.rs
-│   │       └── output/        # bed.rs, ucsc.rs, tsv.rs, gff3.rs, json.rs, bedgraph.rs
+│   │       ├── input/         # fasta.rs, fai.rs, twobit.rs, bed.rs, sniff.rs
+│   │       ├── output/        # bed.rs, ucsc.rs, tsv.rs, gff3.rs, json.rs, profile.rs, track.rs, stats.rs
+│   │       └── hmm_params.rs  # HMM parameter files (TOML, §9.1)
 │   └── cpgisle/               # the binary: CLI (clap), scheduling, logging
 │       └── src/
 │           ├── main.rs
@@ -195,7 +196,9 @@ pub struct RawIsland { pub start: u64, pub end: u64, pub score: Option<f64>, pub
 
 pub enum ScoreTrack {
     Dense { start: u64, step: u32, values: Vec<f32> },  // written as bedGraph (run-length merged)
+    Runs(Vec<TrackRun>),  // piecewise constant (HMM posterior, rounded; M7, decision 2026-12-09)
 }
+pub struct TrackRun { pub start: u64, pub end: u64, pub value: f32 }
 ```
 
 `GenomeStats` is produced by a parallel pre-pass and is **mergeable** (associative
@@ -212,7 +215,9 @@ pub struct GenomeStats {
 Dispatch via `Box<dyn Detector>` (once per contig — negligible); inner loops are
 monomorphic.
 
-Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7).
+Detectors shipped: `ucsc`, `ggf`, `takai-jones`, `cpgcluster` (v1); `hmm` (M7:
+Durbin et al. two-state model; Viterbi or posterior decoding; the posterior
+track as `ScoreTrack::Runs`).
 `ggf` and `takai-jones` share one window engine (two procedures). Specs in
 `docs/ALGORITHMS.md`.
 
@@ -366,6 +371,13 @@ What runs in pieces:
     counted in pieces and merged, adding the distance across each boundary;
     clusters are grouped per piece (keeping each piece's first and last run)
     and joined across boundaries.
+  - `hmm` (M7): segments (split at N runs longer than `--break-n`) are
+    independent and run in parallel. Viterbi within a segment is
+    sequential. Posterior decoding keeps forward and backward vectors at the
+    ends of the blocks of a fixed 65 536-position grid (both passes at the
+    same time), then recomputes blocks in parallel from their checkpoints,
+    repeating the sequential floating-point operations exactly
+    (ALGORITHMS §4.2). The same machinery gives Baum–Welch expected counts.
 - **Feature statistics, `stats`, `profile`.** Counts merge exactly
   (`Composition::count_chunked` adds CpGs spanning boundaries); profile
   windows are independent.
@@ -419,6 +431,32 @@ Decided 2026-12-08 (M5):
 - **noodles** is pinned to the newest releases that support the MSRV (1.85):
   the latest releases need Rust 1.91. Revisit when the MSRV is raised (M8).
 
+### 9.1 HMM parameter files (M7; decisions 2026-12-09)
+TOML, read by `detect hmm --params` and written by `hmm-fit -o`
+(`cpgisle-io::hmm_params`, `toml` crate, no serde derive):
+
+```toml
+# comments (hmm-fit writes its settings and counts here)
+[transitions]
+island_length = 300        # mean lengths (bp), > 1
+background_length = 30000
+
+[island]                   # rows: previous base; columns: next base A C G T
+A = [0.180, 0.274, 0.426, 0.120]
+C = [0.171, 0.368, 0.274, 0.188]
+G = [0.161, 0.339, 0.375, 0.125]
+T = [0.079, 0.355, 0.384, 0.182]
+
+[background]
+A = [0.300, 0.205, 0.285, 0.210]   # … C, G, T
+```
+
+Every key is required, unknown keys are errors, probabilities must be
+positive, and a row must sum to 1 within 0.01; rows are rescaled to sum to 1
+(rows already within 1e-12 of 1 are kept as they are, so a written file reads
+back exactly; values are written in shortest round-trip form). An invalid
+file is a runtime error (exit 1) naming the file and the key.
+
 ---
 
 ## 10. Output formats and schemas
@@ -428,7 +466,7 @@ Compression inferred from output extension: `.gz` or `.bgz` → bgzip (via
 `noodles-bgzf`, so files are tabix-able; applies to every subcommand's `-o`;
 `--prefix` files are uncompressed). `--prefix P` writes one file per feature kind instead:
 `P.islands.<ext>`, `P.shores.<ext>`, `P.shelves.<ext>`, `P.opensea.<ext>`,
-`P.clusters.<ext>`, `P.track.bedgraph`.
+`P.clusters.<ext>` (the HMM track has its own `--track PATH`).
 
 When multiple kinds go to one stream, formats with a type column use it; for BED
 the kind is encoded in `name`.
@@ -512,6 +550,15 @@ For `ScoreTrack`s (HMM posterior) and the `profile` subcommand (sliding-window
 GC / obs/exp / CpG density). Consecutive equal values (as printed) are
 run-length merged; windows without a value are left out.
 
+`detect hmm --track PATH` (M7; decisions 2026-12-09): posterior P(island)
+per base with `--track-decimals` decimals (default 2; 1–4), touching bases
+with the same printed value in one line, contigs in input order, positions
+in long N runs (`--break-n`) left out. `.gz`/`.bgz` → bgzip; `-` = stdout
+(then the features need `-o` or `--prefix`). `--track-line` (shared with
+BED) writes `track type=bedGraph name="cpgisle_hmm" …` first. Workers
+render the text; the collector writes it in order. Checked with UCSC
+`bedGraphToBigWig` on hg38 (13 M lines at 2 decimals).
+
 ### 10.6a `profile` (decisions 2026-12-08)
 - Windows `[s, s + W)` for `s = 0, step, 2·step, …` while the window fits;
   `1 ≤ step ≤ W`; defaults `W = 200` (GGF's window), `step = W`. Contigs
@@ -576,7 +623,10 @@ cpgisle profile  [OPTIONS] <INPUT>...    # sliding-window metrics → TSV/bedGra
                  -f <tsv|bedgraph> [tsv]  -o <PATH|->  --prefix <P> (bedGraph)
                  --no-header  --track-line (bedGraph); Statistics/Sequence options;
                  -t <N>  --chunk-size <BP> [10000000; 0 = off]
-cpgisle hmm-fit  --genome <SEQ> --islands <BED> -o <TOML>   # M7 (optional)
+cpgisle hmm-fit  --genome <SEQ> (--islands <BED> | --baum-welch) -o <TOML|->  # M7 (§9.1)
+                 --baum-welch: --params <TOML> [embedded] --max-iterations <N> [100]
+                 --tolerance <X> [1e-7 nats per base]; --pseudocount <X> [1]
+                 --break-n <BP> [1000]; Sequence options; -t <N> --chunk-size <BP>
 ```
 
 `cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...` — the algorithm is a required
@@ -593,14 +643,14 @@ lists only the options that apply.
 | `ggf` | Gardiner-Garden & Frommer 1987: 200-bp windows, union; length 200, GC 0.5, O/E 0.6 | `≥` length, `≥` GC, `>` O/E |
 | `takai-jones` | Takai & Jones 2002 procedure; length 500, GC 0.55, O/E 0.65, ≥ 7 CpGs per window | `≥` length, `≥` GC, `≥` O/E |
 | `cpgcluster` | Hackenberg et al. 2006 (no GC/O/E thresholds) | — |
-| `hmm` | two-state HMM (M7) | — |
+| `hmm` | Durbin et al. 1998 two-state HMM (Table 3.1; mean lengths 300 / 30 000 bp, chosen by simulation); optional filters, default none | `≥` all (optional) |
 
 Comparisons are fixed per algorithm (as published); only the values are options.
 
 Options (grouped in `--help`):
 
 ```
-Thresholds            (ucsc, ggf, takai-jones; defaults per table above)
+Thresholds            (ucsc, ggf, takai-jones, hmm; defaults per table above)
       --min-length <BP>  --min-gc <FRAC>  --min-obs-exp <RATIO>
 Algorithm             (only the selected algorithm's options)
   ucsc:        --cg-score <INT> [17]  --non-cg-score <INT> [-1]
@@ -612,6 +662,8 @@ Algorithm             (only the selected algorithm's options)
                --stats-scope <contig|genome> [contig]
   hmm:         --params <TOML>  --decode <viterbi|posterior> [viterbi]
                --min-post <P> [0.5]  --break-n <BP> [1000]  --track <PATH> (bedGraph)
+               --track-decimals <1-4> [2]; thresholds --min-length/--min-gc/
+               --min-obs-exp default 0 (no filter)
 Statistics
       --obs-exp-formula <ggf|saxonov>  [default: ggf]
 Sequence
@@ -709,7 +761,7 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | Indexed FASTA (`.fai`), 2bit | own readers (§9) |
 | Big files | `bigtools` (M5+) |
 | Stats (neg. binomial, incomplete beta) | `statrs` |
-| Serialization | `serde`, `serde_json`, `toml` |
+| Serialization | `serde_json`; `toml` (M7, `cpgisle-io`: HMM parameter files; no `serde` derive needed) |
 | Small vectors | `smallvec` |
 | Errors | `thiserror`, `anyhow` |
 | Logging/progress | `tracing`, `tracing-subscriber`, `indicatif` |

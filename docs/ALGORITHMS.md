@@ -220,15 +220,16 @@ Black-box comparison with the authors' `CpGcluster.pl` 2.0
 
 ### 4.1 Durbin-style model, two-state formulation (M7 core)
 Reference: Durbin, Eddy, Krogh & Mitchison, *Biological Sequence Analysis* (1998),
-ch. 3 (CpG island Markov chains / 8-state HMM).
+ch. 3 (CpG island Markov chains, Table 3.1; 8-state HMM, §3.2).
 
 Equivalent compact form: hidden state `z_i ∈ {island, background}`; observation
 model is a **first-order Markov chain per state**: `P(s_i | s_{i−1}, z_i)` from a
 4×4 table `A_island` / `A_background`. This is the textbook 8-state model with
 deterministic emissions collapsed to 2 states.
 
-Default tables (rows = previous base A,C,G,T; columns = next base A,C,G,T)
-**[VERIFY against Durbin et al. Table 3.1]**:
+Default tables (rows = previous base A,C,G,T; columns = next base A,C,G,T),
+Durbin et al. Table 3.1 as printed (**verified** 2026-12-09, §7). Every row is
+divided by its sum before use (the printed `+` C row sums to 1.001):
 
 ```
 island (+):      A     C     G     T
@@ -243,43 +244,87 @@ background (−):
            T  0.177 0.239 0.292 0.292
 ```
 
-Transitions: `P(stay island) = 1 − 1/mean_island_len`,
-`P(stay background) = 1 − 1/mean_background_len`; defaults to be tuned on
-simulation + hg38 (start: 1 000 and 100 000) **[OPEN]**.
+Transitions: `P(stay island) = 1 − 1/island_length`,
+`P(stay background) = 1 − 1/background_length`. The book gives no values
+(none of the reproductions consulted gives any). Defaults **300** and
+**30 000** bp, chosen on the planted-island simulations (decision
+2026-12-09): best mean per-base MCC of Viterbi decoding over the two
+simulations on a grid of island lengths 300–2000 × background lengths
+5 000–100 000; the grid is flat (all within 0.01 MCC), so the choice matters
+little (`docs/validation/hmm_m7.md`). A segment starts in the stationary
+distribution `(L_I, L_B) / (L_I + L_B)`.
 
-`N` handling: an observation involving `N` (either `s_{i−1}` or `s_i`) is treated
-as missing — emission probability 1 in both states. Runs of N longer than
-`--break-n` (default 1 000) split the sequence into independent segments.
+Observation at `i` is the dinucleotide `(s_{i−1}, s_i)`, emitted under
+`z_i`. `N` handling: an observation involving `N` (either `s_{i−1}` or
+`s_i`), and the first base of a segment (no predecessor), is missing —
+emission probability 1 in both states. Runs of N longer than `--break-n`
+(default 1 000) split the sequence into independent segments; positions in
+those runs belong to no segment (never island, no track value).
 
-Parameters are loadable from TOML (`--params`); the default set is embedded.
+Parameters are loadable from TOML (`--params`; DESIGN §9.1); the default set
+is embedded.
 
 ### 4.2 Decoding
-- `viterbi` (default): log-space; backpointers stored as 1 bit per state per
-  position (2 bits/position → ~62 MB for chr1).
-- `posterior`: forward–backward with per-position scaling. Memory: checkpointing
-  (store forward vectors every √n positions, recompute blocks) or rely on M6
-  chunking with overlap; produces a `ScoreTrack` (posterior P(island)), written
-  as bedGraph with `--track`.
-- Islands = maximal runs of island state (viterbi) or posterior ≥ `--min-post`
-  (default 0.5); then optional `--min-length/--min-gc/--min-obs-exp` filters.
-  `score` = mean posterior over the island (posterior mode) or log-odds (viterbi).
+- `viterbi` (default): log space, running scores renormalized (maximum
+  subtracted) at every position; backpointers stored as 1 bit per state per
+  position (2 bits/position → ~62 MB for chr1). **Ties go to the
+  background state** (as predecessor and at the segment end).
+- `posterior`: forward–backward. Vectors are not normalized at every
+  position: both components are multiplied by `2^256` when their sum drops
+  below `2^-256` — exact (a power of two), and the posterior `f_I b_I /
+  (f_I b_I + f_B b_B)` and expected counts are ratios; the log-likelihood
+  subtracts `256 ln 2` per rescale. Memory: forward and backward vectors are
+  kept only at the ends of the blocks of a fixed grid (65 536 positions;
+  both passes run at the same time when chunking is on), then each block is
+  recomputed from its checkpoints (in parallel). Recomputation repeats the
+  sequential operations exactly, so results are identical for every
+  `--chunk-size` and thread count; the grid is fixed so that island score
+  sums are added in the same order.
+- Islands = maximal runs of the island state (viterbi) or of posterior
+  ≥ `--min-post` (default 0.5); then optional `--min-length/--min-gc/
+  --min-obs-exp` filters, **inclusive** (`≥`), default 0 = none (no
+  publication thresholds exist for the model).
+- `score`: viterbi = log-odds in bits, `Σ log2(A_island/A_background)` over the
+  island's dinucleotides without N (both bases inside); posterior = mean
+  posterior over the island. Merged islands (`--merge-gap`) have no score
+  (the model scores paths, not regions); merge refiltering applies the
+  optional filters.
+- Track (`--track`, either decoding): posterior P(island) per base, rounded
+  half away from zero to `--track-decimals` (default 2, 1–4; decision
+  2026-12-09: 4 decimals gave 102 M bedGraph lines on hg38, 2 give 13 M);
+  touching bases with equal rounded values form one bedGraph interval.
 
-### 4.3 Fitting (M7 optional)
-- Supervised: `cpgisle hmm-fit --genome G --islands I.bed` counts dinucleotide
-  transitions inside/outside the given islands → TOML parameter file.
-- Unsupervised Baum–Welch: stretch goal.
+### 4.3 Fitting (`cpgisle hmm-fit`)
+Sufficient statistics: dinucleotide counts per state (under the state of
+the second base) and the four state-transition counts, within segments.
+The maximum-likelihood model adds `--pseudocount` (default 1) to every
+count: rows = counts / row sum; `L = (stay + leave) / leave` per state.
+- Supervised (`--islands I.bed`): positions inside the BED islands are the
+  island state; observed counts.
+- Baum–Welch (`--baum-welch`): expected counts under the current model (from
+  forward–backward, same checkpoint grid; `γ` for dinucleotides, `ξ` for
+  transitions), then the M step above; starts from `--params` (default:
+  embedded), stops when the log-likelihood gain per counted dinucleotide is
+  below `--tolerance` (default 1e-7 nats) or after `--max-iterations` (100).
+  The genome is read once per iteration (not from stdin). The initial
+  distribution stays the stationary one (not re-estimated). Sums are folded
+  per block, segment and contig in a fixed order: identical for any thread
+  count and chunk size. On real sequence, unsupervised EM converges to a
+  GC-rich/AT-rich split rather than CpG islands (validation report); it is
+  offered for exploration, not as a default.
 
-### 4.4 Wu & Irizarry model (stretch / research)
+### 4.4 Wu & Irizarry model (scoping only)
 Reference: Wu, Caffo, Jaffee, Irizarry & Feinberg, *Redefining CpG islands using
 hidden Markov models*, Biostatistics 11(3):499–514 (2010); Irizarry, Wu &
-Feinberg, Mammalian Genome (2009). Summarizes evidence for CGI status as
-probability scores and is designed to generalize across species (including
-non-vertebrates). Requires reading the papers' model specification in detail
-before planning; not part of v1/M7 core.
+Feinberg, Mammalian Genome 20:674–680 (2009). Poisson HMM on CpG counts in
+16-bp segments, conditional on a smoothed GC content. Scoping document:
+`docs/WU_IRIZARRY_SCOPING.md`; not part of M7.
 
 ### Validation
-Simulation with planted islands (known truth) → per-base sensitivity/specificity;
-overlap statistics vs UCSC track on hg38 (expected to differ; report, don't gate).
+Simulation with planted islands (known truth) → per-base sensitivity /
+specificity / precision / F1 / MCC and island-level recall/precision for
+every detector; agreement with the UCSC tracks on hg38 (expected to differ;
+reported, not gated). `scripts/validate_hmm.sh`, `docs/validation/hmm_m7.md`.
 
 ---
 
@@ -294,7 +339,7 @@ overlap statistics vs UCSC track on hg38 (expected to differ; report, don't gate
     region (the per-window CpG minimum of `takai-jones` applies to windows only).
   - `cpgcluster`: p-value of `cpg` CpGs over `L` bp with the contig's (or
     genome's) background, as for clusters (§3); passes if `< max_p_value`.
-  - `hmm`: optional filters (M7).
+  - `hmm`: no score; the optional filters (§4.2).
 
   With `--merge-refilter`, a merge whose region fails the filters is not made
   and the island starts a new group — the same greedy reading as the
@@ -333,4 +378,4 @@ coordinates instead.
 | CpGcluster threshold and cluster rule | **resolved** 2026-11-30 | `d_t` = median of the distances "in the chromosome sequence" (per chromosome → default `--stats-scope contig`); the cluster rule is `d_i ≤ d_t` (decision 2026-12-01). The paper is ambiguous at the tie: a cluster grows "while the distances are below `d_t`" but ends "when a distance exceeding `d_t` is found"; `d_i = d_t` is neither. The authors' `CpGcluster.pl` includes the tie, and with `≤` all 5657 chr21/chr22 clusters match it exactly (with `<`: 2787/3056 on chr21, as integer medians make ties frequent). The oracle also confirms per-chromosome statistics (each FASTA file is processed independently). Clusters start and end with a CpG. No length/GC/O/E filter. |
 | CpGcluster p-value parameterization | **resolved** 2026-11-30 | Negative binomial, N−1 successes (first CpG is given), `n_f = L − 2N` failures (eq. 4), `p = N_s / n_is` with `n_is` the independent dinucleotides of the sequence (CpGs included, the forced non-CpG after each CpG excluded; eq. 5); p-value = lower-tail CDF at `n_f` (eq. 6); cut-off 1e-5. Eq. 3 as printed has `C(n_f − (N+1) − 1, (N−1) − 1)`, a typo for the standard `C(n_f + (N−1) − 1, (N−1) − 1)` that the text describes. Median of an even-sized list and the treatment of `N` in `n_is` are not stated: cpgisle uses the mean of the two middle values and excludes dinucleotides containing `N`. Checked against `CpGcluster.pl` on chr21/chr22: all p-values agree within its 3-significant-digit output (max relative difference 5e-3). |
 | 2bit version 1 layout (M5) | **resolved** 2026-12-08 | The UCSC FAQ describes only version 0 (all fields 32-bit; "readers should abort" on a higher version). Version 1 (`faToTwoBit -long`) was taken to widen only the index offsets to 64 bits, records unchanged (kent's `twoBit.h` not read: clean-room rule). Black-box check: `faToTwoBit` and `faToTwoBit -long` of `tests/data/genome.fa` and of hg38 read back identically to the FASTA (header version field 0 and 1); our Python 2bit encoder (`make_fixtures.py`) equals `faToTwoBit`'s version-0 output byte for byte. |
-| Durbin transition tables | open | |
+| Durbin transition tables | **resolved** 2026-12-09 | The book is not online; four independent reproductions read: MIT 10.555 lecture 2 (2004) and an R-bloggers post (2012) print exactly the tables in §4.1; an ETH Zürich R demo and MIT 7.90J slides (2005, "Durbin et al … pg 50") agree on 31 of 32 cells and print the `+` C→A cell as 0.170 (that row then sums to 1.000). We use the 0.171 of the majority of verbatim copies and normalize rows (difference after normalization: < 0.001 per cell). The MIT 10.555 slide states the source: 48 putative islands from a 60 000-nt human database, maximum-likelihood `a+_st = c+_st / Σ c+_st'`, log-odds in bits (`log2`). No reproduction gives transition probabilities between the `+` and `−` groups or mean lengths (§4.1). |
