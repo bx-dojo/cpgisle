@@ -4,7 +4,8 @@ Status: **agreed in planning session (2026-11-23)**. Items marked **[OPEN]** are
 listed in `docs/HANDOFF.md` → *Open questions*. Items marked **[VERIFY]** must be
 checked against the cited primary source before implementation.
 
-`cpgisle` is a working name (see HANDOFF open questions).
+`cpgisle` is the project name (decided 2026-11-29, HANDOFF; free on crates.io
+and Bioconda when checked on 2026-12-09).
 
 ---
 
@@ -36,8 +37,11 @@ checked against the cited primary source before implementation.
 ```
 cpgisle/
 ├── Cargo.toml                 # [workspace], shared lints/profile
-├── CLAUDE.md
-├── docs/                      # DESIGN, ALGORITHMS, MILESTONES, PRIOR_ART, HANDOFF
+├── README.md, CHANGELOG.md, CITATION.cff, LICENSE, CLAUDE.md
+├── docs/                      # DESIGN, ALGORITHMS, MILESTONES, PRIOR_ART, HANDOFF;
+│                              # user guide USAGE.md, BENCHMARKS.md, RELEASING.md, validation/
+├── .github/workflows/         # ci.yml (Linux), platforms.yml (release branches), release.yml (tags)
+├── packaging/bioconda/        # Bioconda recipe (M8)
 ├── crates/
 │   ├── cpgisle-core/          # pure logic, NO file I/O, no clap
 │   │   └── src/
@@ -64,8 +68,7 @@ cpgisle/
 │           ├── cli.rs
 │           └── run.rs         # producer → workers → ordered collector
 ├── tests/data/                # small synthetic fixtures (committed)
-├── scripts/                   # fetch_validation_data.sh, validate_ucsc.sh, simulate.py …
-└── benches/
+└── scripts/                   # fetch_validation_data.sh, validate_*.sh, bench_*.sh, simulate_islands.py …
 ```
 
 Dependency direction: `cpgisle` → `cpgisle-io` → `cpgisle-core`. `core` must never
@@ -429,7 +432,8 @@ Decided 2026-12-08 (M5):
   either byte order, and decodes N and soft-mask blocks (soft-masked bases
   become lowercase, so `--mask soft` applies as for FASTA).
 - **noodles** is pinned to the newest releases that support the MSRV (1.85):
-  the latest releases need Rust 1.91. Revisit when the MSRV is raised (M8).
+  the latest releases need Rust 1.91. Revisit when the MSRV is raised (M8:
+  MSRV kept at 1.85 for 0.2.0, so the pin stays).
 
 ### 9.1 HMM parameter files (M7; decisions 2026-12-09)
 TOML, read by `detect hmm --params` and written by `hmm-fit -o`

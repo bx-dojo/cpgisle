@@ -4,6 +4,45 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Everything since 0.1.0: four more detectors, annotation, all planned formats,
+intra-contig parallelism, user documentation and release tooling.
+
+### Added
+- Detectors: `ggf` (Gardiner-Garden & Frommer 1987, union of 200-bp windows;
+  `--reevaluate`), `takai-jones` (Takai & Jones 2002 stepwise procedure,
+  `--min-cpg`, `--join-gap`), `cpgcluster` (Hackenberg et al. 2006, identical
+  to the authors' `CpGcluster.pl` on hg38 chr21/chr22; `--stats-scope`) and
+  `hmm` (two-state HMM with Durbin et al. 1998 tables; Viterbi or posterior
+  decoding, `--min-post`, `--break-n`, `--params`, per-base posterior track
+  `--track` as bedGraph with `--track-decimals`).
+- `cpgisle hmm-fit`: HMM parameters from known islands (`--islands`) or by
+  Baum–Welch (`--baum-welch`); TOML parameter files.
+- Annotation (`detect` and the new `annotate` subcommand for existing island
+  BEDs): CpG shores, shelves and open sea (`--shores`, `--shelves`,
+  `--open-sea`, widths), merging (`--merge-gap`, `--merge-refilter`),
+  clusters (`--cluster-gap`, `--cluster-min-members`); identical to the
+  bedtools `slop | merge | subtract` recipe on hg38.
+- `cpgisle stats` (per-contig composition) and `cpgisle profile`
+  (sliding-window GC, obs/exp, CpG density, CpG count; TSV or bedGraph).
+- Input: FASTA with `.fai` (random access, largest contig first), bgzip FASTA
+  with `.fai` + `.gzi`, 2bit (versions 0 and 1), bzip2/xz/zstd FASTA, several
+  input files.
+- Output: `gff3`, `json`, `ndjson`, `bedgraph`; bgzip output for `.gz`/`.bgz`
+  names (tabix-ready); `--prefix` (one file per feature kind); provenance
+  header line (`--no-header`).
+- Intra-contig chunking (`--chunk-size`, default 10 Mb): long contigs are
+  split across threads with exact reconciliation; output is byte-identical for
+  every chunk size and thread count. hg38 `ucsc`: 1.45 s at 16 threads.
+- Documentation: `README.md`, `docs/USAGE.md`, references in
+  `cpgisle detect <ALGORITHM> --help`, `CITATION.cff`; comparison with
+  `cpg_lh`, CpGIScan, marceelrf/cpg, EMBOSS and `CpGcluster.pl` in
+  `docs/BENCHMARKS.md`.
+- Release tooling: binaries for Linux (x86_64, aarch64), macOS (arm64,
+  x86_64) and Windows (x86_64) built on version tags; cross-platform test
+  workflow; Bioconda recipe (`packaging/`); `docs/RELEASING.md`.
+
 ## [0.1.0] — 2026-11-30
 
 First release: UCSC-style CpG island detection with contig-level

@@ -8,6 +8,9 @@
 
 // CLI option structs are naturally made of independent on/off flags.
 #![allow(clippy::struct_excessive_bools)]
+// Doc comments are clap help text: placeholders such as `PREFIX.<ext>` are
+// meant literally, not as HTML.
+#![allow(rustdoc::invalid_html_tags)]
 
 use std::path::PathBuf;
 
@@ -15,7 +18,13 @@ use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
 
 /// CpG island detection with pluggable algorithms.
 #[derive(Debug, Parser)]
-#[command(name = "cpgisle", version, propagate_version = true)]
+#[command(
+    name = "cpgisle",
+    version,
+    propagate_version = true,
+    after_help = "Documentation: https://github.com/bx-dojo/cpgisle/blob/main/docs/USAGE.md\n\
+                  Citing: CITATION.cff in the repository; each `detect` algorithm's --help lists its references."
+)]
 pub struct Cli {
     /// Options shared by all subcommands.
     #[command(flatten)]
@@ -337,25 +346,97 @@ pub struct StatsArgs {
 pub enum DetectAlgorithm {
     /// UCSC running score (+17 CpG / −1 otherwise, maximal scoring segments),
     /// then length > 200 bp, GC > 50%, obs/exp > 0.6.
-    #[command(arg_required_else_help = true)]
+    #[command(arg_required_else_help = true, after_long_help = REFS_UCSC)]
     Ucsc(Box<UcscArgs>),
     /// Gardiner-Garden & Frommer 1987: 200-bp windows with GC ≥ 50% and
     /// obs/exp > 0.6, united.
-    #[command(arg_required_else_help = true)]
+    #[command(arg_required_else_help = true, after_long_help = REFS_GGF)]
     Ggf(Box<GgfArgs>),
     /// Takai & Jones 2002: stepwise 200-bp window search (≥ 7 CpGs per
     /// window), then length ≥ 500 bp, GC ≥ 55%, obs/exp ≥ 0.65.
-    #[command(name = "takai-jones", arg_required_else_help = true)]
+    #[command(
+        name = "takai-jones",
+        arg_required_else_help = true,
+        after_long_help = REFS_TAKAI_JONES
+    )]
     TakaiJones(Box<TakaiJonesArgs>),
     /// CpGcluster (Hackenberg et al. 2006): CpGs closer than the median
     /// distance form clusters, kept if p < 1e-5.
-    #[command(arg_required_else_help = true)]
+    #[command(arg_required_else_help = true, after_long_help = REFS_CPGCLUSTER)]
     Cpgcluster(Box<CpgclusterArgs>),
     /// Two-state hidden Markov model (Durbin et al. 1998, Table 3.1):
     /// islands from the Viterbi path or the posterior probability.
-    #[command(arg_required_else_help = true)]
+    #[command(arg_required_else_help = true, after_long_help = REFS_HMM)]
     Hmm(Box<HmmArgs>),
 }
+
+// References shown by `cpgisle detect <ALGORITHM> --help` (checked against
+// Crossref; the full list is in docs/USAGE.md and CITATION.cff). Macros, so
+// that `concat!` can share them.
+macro_rules! ggf_1987 {
+    () => {
+        "Gardiner-Garden M, Frommer M (1987). CpG islands in vertebrate genomes. \
+         J Mol Biol 196:261–282. doi:10.1016/0022-2836(87)90689-9"
+    };
+}
+macro_rules! saxonov_2006 {
+    () => {
+        "Saxonov S, Berg P, Brutlag DL (2006). A genome-wide analysis of CpG dinucleotides \
+         in the human genome distinguishes two distinct classes of promoters. \
+         PNAS 103:1412–1417. doi:10.1073/pnas.0510310103 (--obs-exp-formula saxonov)"
+    };
+}
+macro_rules! takai_jones_2002 {
+    () => {
+        "Takai D, Jones PA (2002). Comprehensive analysis of CpG islands in human \
+         chromosomes 21 and 22. PNAS 99:3740–3745. doi:10.1073/pnas.052410099"
+    };
+}
+const REFS_UCSC: &str = concat!(
+    "References:\n  ",
+    "Larsen F, Gundersen G, Lopez R, Prydz H (1992). CpG islands as gene markers in the \
+     human genome. Genomics 13:1095–1107. doi:10.1016/0888-7543(92)90024-M\n  ",
+    "UCSC Genome Browser, CpG Islands track (cpgIslandExt): track description.\n  ",
+    "Ruzzo WL, Tompa M (1999). A linear time algorithm for finding all maximal scoring \
+     subsequences. Proc Int Conf Intell Syst Mol Biol (ISMB) 1999:234–241.\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
+const REFS_GGF: &str = concat!(
+    "References:\n  ",
+    ggf_1987!(),
+    "\n  ",
+    takai_jones_2002!(),
+    " (the GGF criteria as quoted there)\n  ",
+    saxonov_2006!(),
+);
+const REFS_TAKAI_JONES: &str = concat!(
+    "References:\n  ",
+    takai_jones_2002!(),
+    "\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
+const REFS_CPGCLUSTER: &str = concat!(
+    "References:\n  ",
+    "Hackenberg M, Previti C, Luque-Escamilla PL, Carpena P, Martínez-Aroza J, Oliver JL \
+     (2006). CpGcluster: a distance-based algorithm for CpG-island detection. \
+     BMC Bioinformatics 7:446. doi:10.1186/1471-2105-7-446\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
+const REFS_HMM: &str = concat!(
+    "References:\n  ",
+    "Durbin R, Eddy SR, Krogh A, Mitchison G (1998). Biological Sequence Analysis: \
+     Probabilistic Models of Proteins and Nucleic Acids, ch. 3. Cambridge University Press. \
+     doi:10.1017/CBO9780511790492\n  ",
+    ggf_1987!(),
+    " (obs/exp)\n  ",
+    saxonov_2006!(),
+);
 
 impl DetectAlgorithm {
     /// Subcommand name, as typed on the command line.

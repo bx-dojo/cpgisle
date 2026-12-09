@@ -1,2 +1,4 @@
 # Test fixtures must keep their exact bytes (CRLF fixture in particular).
 tests/data/** -text
+# insta snapshots: keep LF on every platform.
+*.snap text eol=lf
