@@ -6,8 +6,8 @@
 [![docs.rs](https://img.shields.io/docsrs/cpgisle-core?label=docs.rs)](https://docs.rs/cpgisle-core)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**▶ Try it in your browser: <https://bx-dojo.github.io/cpgisle/app/>** —
-nothing to install, and your files are not uploaded.
+**▶ Try it in your browser: <https://bx-dojo.github.io/cpgisle/app/>**
+(nothing to install; your files are not uploaded)
 
 Website and documentation: <https://bx-dojo.github.io/cpgisle/>
 

@@ -1,5 +1,5 @@
 //! Validation of `detect`, `annotate`, `stats` and `profile` arguments into run
-//! configurations — the single place where option combinations are checked
+//! configurations, the single place where option combinations are checked
 //! (DESIGN §11).
 
 use std::fmt::Write as _;

@@ -80,7 +80,7 @@ impl Side {
 }
 
 /// Statistics of a region, always recomputed from the sequence by
-/// [`IslandStats::compute`] — the single source of truth (invariant 4).
+/// [`IslandStats::compute`], the single source of truth (invariant 4).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct IslandStats {
     /// `end - start` (N included).

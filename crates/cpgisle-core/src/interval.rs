@@ -2,7 +2,7 @@
 //! (DESIGN §7): merge, subtract, complement, clip.
 //!
 //! "Merged" means sorted by start, non-empty, and neither overlapping nor
-//! touching — the form `bedtools merge` produces.
+//! touching (the form `bedtools merge` produces).
 
 /// A half-open interval `[start, end)`.
 pub type Interval = (u64, u64);

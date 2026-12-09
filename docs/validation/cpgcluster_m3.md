@@ -1,4 +1,4 @@
-# M3 validation — `cpgcluster` vs the authors' CpGcluster.pl
+# M3 validation: `cpgcluster` vs the authors' CpGcluster.pl
 
 Date: 2026-12-01 · cpgisle `feature/m3-detectors` · default parameters
 (`detect cpgcluster`: median distance per contig, `d_i ≤ d_t`, p-value < 1e-5).

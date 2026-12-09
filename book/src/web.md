@@ -1,6 +1,6 @@
 # Web app
 
-**[Open the web app](app/index.html)** — CpG island detection in the
+**[Open the web app](app/index.html)**: CpG island detection in the
 browser, with the command line and output of the command-line tool. Files
 are not uploaded; everything runs on your computer in WebAssembly.
 

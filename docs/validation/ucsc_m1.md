@@ -1,4 +1,4 @@
-# M1 validation — `ucsc` mode vs UCSC hg38 CpG island tracks
+# M1 validation: `ucsc` mode vs UCSC hg38 CpG island tracks
 
 Date: 2026-11-30 · cpgisle 0.1.0 (M1, single-threaded) · default parameters
 (`detect ucsc`: +17/−1, Ruzzo–Tompa segments, length > 200, GC > 0.5, exact obs/exp > 0.6).
@@ -57,14 +57,14 @@ Runtime: ~35 s per whole-genome pass (single thread, gzip input, release build).
 |---|---|
 | bin, chrom, chromStart, chromEnd, name, length, cpgNum | 100% |
 | perCpg, perGc | 100% |
-| obsExp | 30,472 / 30,476 (masked), 55,124 / 55,147 (unmasked) — 2nd decimal, see finding 4 |
-| gcNum | 92.8% (masked), 95.2% (unmasked) — see finding 6 |
+| obsExp | 30,472 / 30,476 (masked), 55,124 / 55,147 (unmasked); 2nd decimal, see finding 4 |
+| gcNum | 92.8% (masked), 95.2% (unmasked); see finding 6 |
 
 ## Findings (recorded in ALGORITHMS §7)
 
 1. **Segments are the Ruzzo–Tompa maximal scoring subsequences.** The `reset`
    variant (`--segment-mode reset`) misses 30 / 1183 (masked) and 70 / 1832
-   (unmasked) chr21/22 islands — the tails after a running-sum peak.
+   (unmasked) chr21/22 islands: the tails after a running-sum peak.
 2. **Length is strictly > 200** (shortest UCSC island: 201 bp).
 3. **GC is effectively strictly > 50%**, although the track text says "50% or
    greater": genome-wide, all 9 candidate segments with GC exactly 50% (6 masked,
@@ -90,4 +90,4 @@ Runtime: ~35 s per whole-genome pass (single thread, gzip input, release build).
    long islands, e.g. chr21:8204753-8260898: 34401 vs 34417). `perGc` agrees on
    every row because both round to the same 1-decimal value.
 7. In the masked table, `length` includes the hard-masked N bases while
-   `cpgNum`/`gcNum` exclude them — the same convention as cpgisle (DESIGN §4).
+   `cpgNum`/`gcNum` exclude them, the same convention as cpgisle (DESIGN §4).

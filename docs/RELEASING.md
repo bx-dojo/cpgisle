@@ -14,7 +14,7 @@ git checkout -b "release/$v" develop
 
 - Version in `Cargo.toml`: `[workspace.package] version` and the `version` of
   `cpgisle-core` / `cpgisle-io` in `[workspace.dependencies]`.
-- `CHANGELOG.md`: rename `[Unreleased]` to `[$v] — <date>` and add the link
+- `CHANGELOG.md`: rename `[Unreleased]` to `[$v] - <date>` and add the link
   at the bottom.
 - `CITATION.cff`: `version`, and `date-released: <date>`.
 - `packaging/bioconda/cpgisle/meta.yaml`: `version`.
