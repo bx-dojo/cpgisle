@@ -250,3 +250,26 @@ Reading:
   (99.5%) overlaps a CpGIScan island.
 - **marceelrf/cpg, EMBOSS, CpGcluster.pl** take 20–70 s for chr21, where
   cpgisle needs 0.3–0.7 s on one thread (60–125× faster).
+
+## M9 — 2026-12-09: web version (WebAssembly, one thread)
+
+Same machine; Google Chrome 157 (headless), the page served locally, files
+added through the file input (read with `FileReaderSync`, 4 MB slices).
+Times as reported by the page (run only, files already added). Every output
+was compared with the CLI's by SHA-256: all identical.
+
+| input | command | time (s) | features |
+|---|---|---|---|
+| chr21 FASTA (47.6 MB) | `detect ucsc --mask soft` | 1.13 | 446 islands |
+| chr21 gzip (12.7 MB) | `detect ucsc --mask soft` | 1.03 | 446 islands |
+| chr21 2bit (12.1 MB) | `detect ucsc --mask soft` | 0.88 | 446 islands |
+| chr21 gzip | `detect hmm --shores --shelves --track t.bedGraph.gz` | 3.64 | 1 687 islands, 3 758 flanks |
+| chr21 2bit | `detect cpgcluster` | 1.31 | 3 056 islands |
+| hg38 2bit (chr1, 249 Mb) | `detect hmm --contigs chr1` | 10.29 | 6 625 islands |
+| hg38 2bit (all 455 contigs, 3.2 Gb) | `detect ucsc --mask soft` | 72.0 | 30 476 islands |
+
+Reading: on one chromosome the browser is as fast as the CLI on one thread
+(chr21 `ucsc`: 1 s). On the whole genome it is about 4× slower than the CLI on
+one thread; the browser cannot use more threads on GitHub Pages (no
+cross-origin isolation, DESIGN §16). Memory holds one contig at a time:
+chr1 with `hmm` works within the 4 GB of wasm32.

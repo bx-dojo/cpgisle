@@ -6,7 +6,8 @@
 [![docs.rs](https://img.shields.io/docsrs/cpgisle-core?label=docs.rs)](https://docs.rs/cpgisle-core)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-**Website and documentation: <https://bx-dojo.github.io/cpgisle/>**
+**Website and documentation: <https://bx-dojo.github.io/cpgisle/>** ·
+**[Try it in the browser](https://bx-dojo.github.io/cpgisle/app/)** (no upload, no install)
 
 Fast, multithreaded CpG island detection with several published algorithms
 behind one command line: the UCSC running score, the Gardiner-Garden &
@@ -26,6 +27,9 @@ writes the common genomics formats.
 - **Formats**: FASTA (plain, gzip, bgzip, bzip2, xz, zstd, stdin), indexed
   FASTA (`.fai`, `.gzi`), 2bit. Output as BED, UCSC table, TSV, GFF3,
   JSON/NDJSON or bedGraph, optionally bgzip-compressed for tabix.
+- **Web version**: `detect` and `annotate` in the browser (WebAssembly), with
+  the same command line and byte-identical output; files stay on your
+  computer.
 - **Library**: the algorithms live in [`cpgisle-core`](https://docs.rs/cpgisle-core)
   (no I/O) and the readers/writers in [`cpgisle-io`](https://docs.rs/cpgisle-io).
 

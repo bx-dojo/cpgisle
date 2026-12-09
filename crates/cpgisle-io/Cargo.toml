@@ -12,6 +12,13 @@ readme = "README.md"
 keywords.workspace = true
 categories = ["science", "parser-implementations"]
 
+[features]
+default = ["xz", "zstd"]
+# xz- and zstd-compressed FASTA input. Both are C libraries; without them the
+# crate is pure Rust and builds for wasm32 (cpgisle-web, DESIGN §16).
+xz = ["needletail/xz2"]
+zstd = ["needletail/zstd"]
+
 [dependencies]
 cpgisle-core.workspace = true
 needletail.workspace = true

@@ -2,8 +2,6 @@
 //!
 //! Exit codes: `0` success, `1` runtime/data error, `2` usage error.
 
-mod cli;
-mod config;
 mod feed;
 mod progress;
 mod run;
@@ -14,8 +12,8 @@ use std::process::ExitCode;
 use clap::{CommandFactory, Parser};
 use tracing::Level;
 
-use crate::cli::{Cli, Command, GeneralOpts};
-use crate::config::{AnnotateConfig, HmmFitConfig, ProfileConfig, RunConfig, StatsConfig};
+use cpgisle::cli::{Cli, Command, GeneralOpts};
+use cpgisle::config::{AnnotateConfig, HmmFitConfig, ProfileConfig, RunConfig, StatsConfig};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();

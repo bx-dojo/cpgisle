@@ -17,7 +17,7 @@ pub mod twobit;
 
 use std::fmt::Debug;
 use std::fs::File;
-use std::io::Read;
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 
 pub use fasta::{Contig, FastaReader, RawContig};
@@ -38,6 +38,63 @@ pub enum InputFormat {
     Fasta,
     /// UCSC 2bit.
     TwoBit,
+}
+
+/// A readable, seekable byte stream.
+pub trait ReadSeek: Read + Seek + Send {}
+
+impl<T: Read + Seek + Send> ReadSeek for T {}
+
+/// The bytes of a file that can be opened any number of times, e.g. once per
+/// worker thread. Random-access readers ([`twobit::TwoBitFile`]) read through
+/// it, so they work on files on disk ([`PathSource`]) and on other storage
+/// (`cpgisle-web` reads browser `File`s).
+pub trait ByteSource: Send + Sync + Debug {
+    /// Name of the source, for messages.
+    fn name(&self) -> &str;
+
+    /// Size in bytes.
+    ///
+    /// # Errors
+    /// If the size cannot be determined.
+    fn size(&self) -> io::Result<u64>;
+
+    /// A new stream positioned at the start.
+    ///
+    /// # Errors
+    /// If the source cannot be opened.
+    fn open(&self) -> io::Result<Box<dyn ReadSeek>>;
+}
+
+/// A file on disk.
+#[derive(Debug, Clone)]
+pub struct PathSource {
+    path: PathBuf,
+    name: String,
+}
+
+impl PathSource {
+    /// The file at `path`.
+    pub fn new(path: &Path) -> Self {
+        Self {
+            path: path.to_owned(),
+            name: path.display().to_string(),
+        }
+    }
+}
+
+impl ByteSource for PathSource {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn size(&self) -> io::Result<u64> {
+        Ok(std::fs::metadata(&self.path)?.len())
+    }
+
+    fn open(&self) -> io::Result<Box<dyn ReadSeek>> {
+        Ok(Box::new(File::open(&self.path)?))
+    }
 }
 
 /// Name and length of a contig of a random-access input.
@@ -217,6 +274,43 @@ pub fn open_source(path: &Path, format: InputFormat) -> Result<Source, IoError> 
     FastaReader::open(path, format).map(Source::Stream)
 }
 
+/// Open an input that is not a file on disk (e.g. a browser `File` in
+/// `cpgisle-web`): 2bit is read by random access through `source`, anything
+/// else is streamed as FASTA (index files are not looked for).
+///
+/// # Errors
+/// If the source cannot be opened or its content does not match `format`.
+pub fn open_byte_source(
+    source: Box<dyn ByteSource>,
+    format: InputFormat,
+) -> Result<Source, IoError> {
+    let name = source.name().to_owned();
+    let open = |s: &dyn ByteSource| {
+        s.open().map_err(|e| IoError::Open {
+            path: name.clone(),
+            source: e,
+        })
+    };
+    let mut head = Vec::with_capacity(16);
+    open(source.as_ref())?.take(16).read_to_end(&mut head)?;
+    match (format, sniff(&head)) {
+        (InputFormat::Auto | InputFormat::TwoBit, Sniffed::TwoBit) => {
+            return Ok(Source::Indexed(Box::new(twobit::TwoBitFile::from_source(
+                source,
+            )?)));
+        }
+        (InputFormat::TwoBit, _) => {
+            return Err(IoError::Parse {
+                input: name,
+                msg: "not a 2bit file (bad signature)".into(),
+            });
+        }
+        _ => {}
+    }
+    let stream = std::io::BufReader::new(open(source.as_ref())?);
+    FastaReader::from_reader(Box::new(stream), &name, format).map(Source::Stream)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -277,13 +371,41 @@ mod tests {
             ("genome.fa.gz", true),
             ("genome.2bit", true),
             ("genome.fa.bz2", false),
+            #[cfg(feature = "xz")]
             ("genome.fa.xz", false),
+            #[cfg(feature = "zstd")]
             ("genome.fa.zst", false),
         ] {
             let got = records(&data.join(file), InputFormat::Auto);
             // 2bit keeps N blocks uppercase and the FASTA has no lowercase n.
             assert_eq!(got, (indexed, plain.clone()), "{file}");
         }
+    }
+
+    #[test]
+    fn byte_source_reads_like_a_path() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data");
+        for (file, indexed) in [
+            ("genome.fa", false),
+            ("genome.fa.gz", false),
+            ("genome.fa.bz2", false),
+            ("genome.2bit", true),
+        ] {
+            let path = data.join(file);
+            let src =
+                open_byte_source(Box::new(PathSource::new(&path)), InputFormat::Auto).unwrap();
+            assert_eq!(matches!(src, Source::Indexed(_)), indexed, "{file}");
+            let got: Vec<_> = src
+                .into_records()
+                .map(|r| r.map(|r| (r.name, r.seq)))
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let (_, want) = records(&path, InputFormat::Auto);
+            assert_eq!(got, want, "{file}");
+        }
+        let fa = Box::new(PathSource::new(&data.join("genome.fa")));
+        let e = open_byte_source(fa, InputFormat::TwoBit).unwrap_err();
+        assert!(e.to_string().contains("not a 2bit file"), "{e}");
     }
 
     #[test]

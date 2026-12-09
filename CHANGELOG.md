@@ -7,11 +7,27 @@ All notable changes to this project are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- Web version (M9): `detect` and `annotate` in the browser at
+  `/cpgisle/app/` of the website, compiled to WebAssembly (`cpgisle-web`,
+  not published). Same command line (parsed by the CLI's own definition),
+  byte-identical output (tested against the CLI natively and in Node);
+  files are read in slices and never uploaded; feature table, per-contig
+  plot, downloads; FASTA (plain, gzip, bgzip, bzip2) and 2bit.
+- `cpgisle-io`: features `xz` and `zstd` (default on; the C codecs);
+  `ByteSource` / `PathSource` and `open_byte_source` for inputs that are not
+  files on disk; `TwoBitFile::from_source`.
+- `cpgisle` package: a library target with the command-line definition and
+  validation (`cli`, `config`, `select`, `report`), shared with the web
+  version; not a stable API.
 - Project website (mdBook, `book/`), built from README, CHANGELOG and the user
   docs and deployed to GitHub Pages from `main` (`pages.yml`); CI builds it and
   checks its internal links (`scripts/build_site.sh`).
 
 ### Changed
+- `-h` lists the common options only; `--help` lists all of them. Advanced
+  options (detector internals, flank widths, merging and clusters, contig
+  selection, output details, `--chunk-size`) are marked in the CLI
+  definition, which the web form also uses.
 - README: badges (CI, crates.io, Bioconda, docs.rs, license), a link to the
   website, and the library crates linked to docs.rs.
 - Crate metadata: `homepage` is the website.

@@ -503,14 +503,17 @@ macro_rules! thresholds {
         #[command(next_help_heading = "Thresholds")]
         #[allow(clippy::struct_field_names)] // `min_*` mirrors the option names
         pub struct $name {
+            /// `--min-length`. (`help` below is the help text.)
             #[arg(long, value_name = "BP", default_value_t = $len,
                           help = concat!("Island length must be ", $len_cmp, " this (bp)"))]
             pub min_length: u64,
 
+            /// `--min-gc`. (`help` below is the help text.)
             #[arg(long, value_name = "FRAC", default_value_t = $gc,
                           help = concat!("GC fraction (0–1) must be ", $gc_cmp, " this"))]
             pub min_gc: f64,
 
+            /// `--min-obs-exp`. (`help` below is the help text.)
             #[arg(long, value_name = "RATIO", default_value_t = $oe,
                           help = concat!("Observed/expected CpG ratio must be ", $oe_cmp, " this"))]
             pub min_obs_exp: f64,
@@ -593,6 +596,7 @@ pub struct UcscArgs {
 pub struct UcscOpts {
     /// Score of a CpG dinucleotide.
     #[arg(
+        hide_short_help = true,
         long,
         value_name = "INT",
         default_value_t = 17,
@@ -601,11 +605,12 @@ pub struct UcscOpts {
     pub cg_score: i64,
 
     /// Score of any other dinucleotide.
-    #[arg(long, value_name = "INT", default_value_t = -1, allow_negative_numbers = true)]
+    #[arg(hide_short_help = true, long, value_name = "INT", default_value_t = -1, allow_negative_numbers = true)]
     pub non_cg_score: i64,
 
     /// Drop segments with total score <= this value.
     #[arg(
+        hide_short_help = true,
         long,
         value_name = "INT",
         default_value_t = 0,
@@ -614,7 +619,7 @@ pub struct UcscOpts {
     pub min_score: i64,
 
     /// Maximal-segment procedure.
-    #[arg(long, value_enum, default_value_t = SegmentMode::Rt)]
+    #[arg(hide_short_help = true, long, value_enum, default_value_t = SegmentMode::Rt)]
     pub segment_mode: SegmentMode,
 }
 
@@ -639,11 +644,11 @@ pub struct GgfArgs {
 #[command(next_help_heading = "Algorithm")]
 pub struct GgfOpts {
     /// Window length in bp.
-    #[arg(long, value_name = "BP", default_value_t = 200)]
+    #[arg(hide_short_help = true, long, value_name = "BP", default_value_t = 200)]
     pub window: u64,
 
     /// Re-evaluate united windows as a whole and trim them until they pass.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     pub reevaluate: bool,
 }
 
@@ -668,16 +673,16 @@ pub struct TakaiJonesArgs {
 #[command(next_help_heading = "Algorithm")]
 pub struct TakaiJonesOpts {
     /// Window length in bp.
-    #[arg(long, value_name = "BP", default_value_t = 200)]
+    #[arg(hide_short_help = true, long, value_name = "BP", default_value_t = 200)]
     pub window: u64,
 
     /// Minimum CpGs in a window (0 = no minimum).
-    #[arg(long, value_name = "N", default_value_t = 7)]
+    #[arg(hide_short_help = true, long, value_name = "N", default_value_t = 7)]
     pub min_cpg: u64,
 
     /// Join islands separated by fewer than BP bp when the joined region
     /// still passes the thresholds (0 = never join).
-    #[arg(long, value_name = "BP", default_value_t = 100)]
+    #[arg(hide_short_help = true, long, value_name = "BP", default_value_t = 100)]
     pub join_gap: u64,
 }
 
@@ -698,11 +703,11 @@ pub struct CpgclusterArgs {
 #[command(next_help_heading = "Algorithm")]
 pub struct CpgclusterOpts {
     /// Percentile of the CpG distance distribution used as the distance threshold.
-    #[arg(long, value_name = "P", default_value_t = 50.0)]
+    #[arg(hide_short_help = true, long, value_name = "P", default_value_t = 50.0)]
     pub distance_percentile: f64,
 
     /// Maximum cluster p-value.
-    #[arg(long, value_name = "P", default_value_t = 1e-5)]
+    #[arg(hide_short_help = true, long, value_name = "P", default_value_t = 1e-5)]
     pub max_p_value: f64,
 
     /// Scope of the background statistics.
@@ -731,7 +736,7 @@ pub struct HmmArgs {
 #[command(next_help_heading = "Algorithm")]
 pub struct HmmOpts {
     /// Model parameter file [default: embedded parameters].
-    #[arg(long, value_name = "TOML")]
+    #[arg(hide_short_help = true, long, value_name = "TOML")]
     pub params: Option<PathBuf>,
 
     /// Decoding method.
@@ -739,11 +744,16 @@ pub struct HmmOpts {
     pub decode: HmmDecode,
 
     /// Minimum posterior probability of the island state (posterior decoding).
-    #[arg(long, value_name = "P", default_value_t = 0.5)]
+    #[arg(hide_short_help = true, long, value_name = "P", default_value_t = 0.5)]
     pub min_post: f64,
 
     /// Split the sequence at runs of N longer than this (bp).
-    #[arg(long, value_name = "BP", default_value_t = 1000)]
+    #[arg(
+        hide_short_help = true,
+        long,
+        value_name = "BP",
+        default_value_t = 1000
+    )]
     pub break_n: u64,
 
     /// Write the posterior probability of the island state as bedGraph to
@@ -753,7 +763,7 @@ pub struct HmmOpts {
 
     /// Decimals of the --track values (1–4); touching bases with equal
     /// rounded values share one bedGraph line.
-    #[arg(long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4), requires = "track", help_heading = "Output")]
+    #[arg(hide_short_help = true, long, value_name = "N", default_value_t = 2, value_parser = clap::value_parser!(u8).range(1..=4), requires = "track", help_heading = "Output")]
     pub track_decimals: u8,
 }
 
@@ -790,7 +800,7 @@ pub struct CommonArgs {
 #[command(next_help_heading = "Statistics")]
 pub struct StatisticsOpts {
     /// Formula for the observed/expected CpG ratio (filters and reported values).
-    #[arg(long, value_enum, default_value_t = ObsExpFormula::Ggf)]
+    #[arg(hide_short_help = true, long, value_enum, default_value_t = ObsExpFormula::Ggf)]
     pub obs_exp_formula: ObsExpFormula,
 }
 
@@ -803,23 +813,28 @@ pub struct SequenceOpts {
     pub mask: MaskPolicy,
 
     /// Only process these contigs (comma-separated).
-    #[arg(long, value_name = "LIST", value_delimiter = ',')]
+    #[arg(
+        hide_short_help = true,
+        long,
+        value_name = "LIST",
+        value_delimiter = ','
+    )]
     pub contigs: Option<Vec<String>>,
 
     /// Only process contigs listed in this file (one name per line).
-    #[arg(long, value_name = "FILE")]
+    #[arg(hide_short_help = true, long, value_name = "FILE")]
     pub contigs_file: Option<PathBuf>,
 
     /// Skip contigs whose name matches this regular expression.
-    #[arg(long, value_name = "RE")]
+    #[arg(hide_short_help = true, long, value_name = "RE")]
     pub exclude_regex: Option<String>,
 
     /// Skip contigs shorter than this many bp.
-    #[arg(long, value_name = "BP")]
+    #[arg(hide_short_help = true, long, value_name = "BP")]
     pub min_contig_length: Option<u64>,
 
     /// Input format (`auto` sniffs the content).
-    #[arg(long, value_enum, default_value_t = InputFormat::Auto)]
+    #[arg(hide_short_help = true, long, value_enum, default_value_t = InputFormat::Auto)]
     pub input_format: InputFormat,
 }
 
@@ -832,7 +847,12 @@ pub struct AnnotationOpts {
     pub shores: bool,
 
     /// Shore width in bp.
-    #[arg(long, value_name = "BP", default_value_t = 2000)]
+    #[arg(
+        hide_short_help = true,
+        long,
+        value_name = "BP",
+        default_value_t = 2000
+    )]
     pub shore_width: u64,
 
     /// Report CpG shelves (flanks beyond the shores).
@@ -840,7 +860,12 @@ pub struct AnnotationOpts {
     pub shelves: bool,
 
     /// Shelf width in bp.
-    #[arg(long, value_name = "BP", default_value_t = 2000)]
+    #[arg(
+        hide_short_help = true,
+        long,
+        value_name = "BP",
+        default_value_t = 2000
+    )]
     pub shelf_width: u64,
 
     /// Report open sea (everything outside islands, shores and shelves).
@@ -848,19 +873,25 @@ pub struct AnnotationOpts {
     pub open_sea: bool,
 
     /// Merge islands separated by at most this many bp.
-    #[arg(long, value_name = "BP")]
+    #[arg(hide_short_help = true, long, value_name = "BP")]
     pub merge_gap: Option<u64>,
 
     /// Keep a merged island only if it still passes the detector's filters.
-    #[arg(long, requires = "merge_gap")]
+    #[arg(hide_short_help = true, long, requires = "merge_gap")]
     pub merge_refilter: bool,
 
     /// Group islands separated by at most this many bp into clusters.
-    #[arg(long, value_name = "BP")]
+    #[arg(hide_short_help = true, long, value_name = "BP")]
     pub cluster_gap: Option<u64>,
 
     /// Minimum number of islands in a reported cluster.
-    #[arg(long, value_name = "K", default_value_t = 2, requires = "cluster_gap")]
+    #[arg(
+        hide_short_help = true,
+        long,
+        value_name = "K",
+        default_value_t = 2,
+        requires = "cluster_gap"
+    )]
     pub cluster_min_members: u32,
 }
 
@@ -877,20 +908,20 @@ pub struct OutputOpts {
     pub output: Option<PathBuf>,
 
     /// Write one file per feature kind: PREFIX.islands.<ext>, PREFIX.shores.<ext>, …
-    #[arg(long, value_name = "PREFIX")]
+    #[arg(hide_short_help = true, long, value_name = "PREFIX")]
     pub prefix: Option<String>,
 
     /// Append extra columns to BED output.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     pub bed_extra: bool,
 
     /// Do not write the provenance header line.
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     pub no_header: bool,
 
     /// Write a UCSC `track` line at the top of BED output (and of the
     /// `detect hmm --track` bedGraph).
-    #[arg(long)]
+    #[arg(hide_short_help = true, long)]
     pub track_line: bool,
 }
 
@@ -903,7 +934,7 @@ pub struct PerformanceOpts {
     pub threads: usize,
 
     /// Split the work on each contig into chunks of this many bases (0 = off).
-    #[arg(long, value_name = "BP", default_value_t = crate::config::DEFAULT_CHUNK_SIZE)]
+    #[arg(hide_short_help = true, long, value_name = "BP", default_value_t = crate::config::DEFAULT_CHUNK_SIZE)]
     pub chunk_size: u64,
 }
 

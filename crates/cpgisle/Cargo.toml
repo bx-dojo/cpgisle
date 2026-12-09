@@ -11,6 +11,12 @@ readme = "../../README.md"
 keywords.workspace = true
 categories.workspace = true
 
+[features]
+default = ["xz", "zstd"]
+# xz- and zstd-compressed input (C libraries; off for the web build).
+xz = ["cpgisle-io/xz"]
+zstd = ["cpgisle-io/zstd"]
+
 [dependencies]
 anyhow.workspace = true
 clap.workspace = true
@@ -25,6 +31,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 assert_cmd.workspace = true
+# Parity test of the web version (tests/web.rs); not published.
+cpgisle-web = { path = "../cpgisle-web" }
 insta.workspace = true
 noodles-bgzf.workspace = true
 predicates.workspace = true
