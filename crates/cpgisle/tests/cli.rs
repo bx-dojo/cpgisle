@@ -69,6 +69,23 @@ fn detect_help_lists_algorithms() {
 }
 
 #[test]
+fn algorithm_help_cites_the_publication() {
+    for (algorithm, doi) in [
+        ("ucsc", "doi:10.1016/0888-7543(92)90024-M"),
+        ("ggf", "doi:10.1016/0022-2836(87)90689-9"),
+        ("takai-jones", "doi:10.1073/pnas.052410099"),
+        ("cpgcluster", "doi:10.1186/1471-2105-7-446"),
+        ("hmm", "doi:10.1017/CBO9780511790492"),
+    ] {
+        cpgisle()
+            .args(["detect", algorithm, "--help"])
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("References:").and(predicate::str::contains(doi)));
+    }
+}
+
+#[test]
 fn algorithm_help_lists_option_groups_and_defaults() {
     let assert = cpgisle()
         .args(["detect", "ucsc", "--help"])
