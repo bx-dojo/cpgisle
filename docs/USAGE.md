@@ -2,7 +2,10 @@
 
 This guide covers every subcommand and option and what the output looks like.
 `cpgisle <SUBCOMMAND> --help` (and `cpgisle detect <ALGORITHM> --help`) lists
-the options with their defaults; this document explains them. The exact
+the options with their defaults; `-h` lists only the common ones (the
+advanced options — detector internals, flank widths, merging and clusters,
+contig selection, output details, performance — are shown by `--help`). This
+document explains them. The exact
 algorithm definitions are in [ALGORITHMS.md](ALGORITHMS.md).
 
 - [Subcommands](#subcommands)
@@ -436,7 +439,9 @@ read in slices from your computer, and the results are made there.
    in the browser. For `annotate`, also the island BED and chrom sizes.
 2. Choose the algorithm (or `annotate`) and set its options. The form is
    generated from the command line's own definition, so it has the same
-   options, defaults and help texts.
+   options, defaults and help texts. The options `-h` leaves out are under
+   **Advanced options**, closed at first; its title counts the ones you
+   changed.
 3. The page shows the equivalent `cpgisle` command line. You can edit it
    (paths name the files you added). **Run** runs exactly that command line.
 4. Results: the output files as downloads (`-o`, `--prefix`, `--track`;

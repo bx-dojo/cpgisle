@@ -8,9 +8,10 @@ const $ = (id) => document.getElementById(id);
 const HIDDEN = new Set(['threads']);
 /** Arguments whose value names a file the user added. */
 const FILE_ARGS = new Set(['islands', 'genome', 'chrom_sizes', 'params', 'contigs_file']);
-/** Option groups shown open, in order; the others go under "More options". */
-const MAIN_GROUPS = ['Input', 'Thresholds', 'Algorithm', 'Annotation', 'Output'];
-const MORE_GROUPS = ['Sequence', 'Statistics', 'Performance'];
+/** Order of the option groups (clap help headings). Options the CLI hides
+ * from `-h` (shown by `--help`) are advanced: they go under "Advanced
+ * options", closed at first. */
+const GROUP_ORDER = ['Input', 'Thresholds', 'Algorithm', 'Sequence', 'Annotation', 'Output', 'Statistics', 'Performance'];
 const KINDS = ['island', 'shore', 'shelf', 'open_sea', 'cluster'];
 const KIND_LABEL = { island: 'islands', shore: 'shores', shelf: 'shelves', open_sea: 'open sea', cluster: 'clusters' };
 const PAGE = 100;
@@ -21,6 +22,7 @@ const state = {
   files: [], // { name, blob }
   command: 'detect ucsc',
   values: {}, // command → { argId: value }
+  advancedOpen: false,
   inputs: [], // input sequence files (the positional arguments), shared by all commands
   result: null,
   view: { contig: 0, from: 0, to: 0, kinds: new Set(['island', 'shore', 'shelf', 'cluster']), page: 0, all: false },
@@ -296,6 +298,37 @@ function makeField(a, v) {
   return wrap;
 }
 
+/** Option groups of `args`, as fieldsets in GROUP_ORDER. */
+function fieldsets(args, v) {
+  const groups = new Map();
+  for (const a of args) {
+    const g = a.positional ? 'Input' : (a.heading || 'Options');
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(a);
+  }
+  const order = [...GROUP_ORDER, ...[...groups.keys()].filter((g) => !GROUP_ORDER.includes(g))];
+  return order.filter((g) => groups.has(g)).map((g) => {
+    const fs = document.createElement('fieldset');
+    const legend = document.createElement('legend');
+    legend.textContent = g;
+    const fields = document.createElement('div');
+    fields.className = 'fields';
+    fields.append(...groups.get(g).map((a) => makeField(a, v)));
+    fs.append(legend, fields);
+    return fs;
+  });
+}
+
+/** True if argument `a` has a value other than its default. */
+function changed(a, v) {
+  if (a.flag) return Boolean(v[a.id]);
+  return v[a.id] !== '' && v[a.id] !== a.default.join(',');
+}
+
+function shownArgs() {
+  return current().args.filter((a) => !a.hidden && !HIDDEN.has(a.id));
+}
+
 function renderForm() {
   if (!state.schema) return;
   selectCommand(state.command);
@@ -304,33 +337,20 @@ function renderForm() {
   $('about').textContent = cmd.about || '';
   $('refs').hidden = !cmd.references;
   $('refs-text').textContent = (cmd.references || '').replace(/^References:\n/, '');
-  const groups = new Map();
-  for (const a of cmd.args) {
-    if (a.hidden || HIDDEN.has(a.id)) continue;
-    const g = a.positional ? 'Input' : (a.heading || 'Options');
-    if (!groups.has(g)) groups.set(g, []);
-    groups.get(g).push(a);
+  const args = shownArgs();
+  const parts = fieldsets(args.filter((a) => !a.advanced), v);
+  const advanced = args.filter((a) => a.advanced);
+  if (advanced.length) {
+    const more = document.createElement('details');
+    more.className = 'group advanced';
+    more.open = state.advancedOpen;
+    more.ontoggle = () => { state.advancedOpen = more.open; };
+    const summary = document.createElement('summary');
+    summary.id = 'advanced-summary';
+    more.append(summary, ...fieldsets(advanced, v));
+    parts.push(more);
   }
-  const form = $('form');
-  const parts = [];
-  const order = [...MAIN_GROUPS, ...[...groups.keys()].filter((g) => !MAIN_GROUPS.includes(g) && !MORE_GROUPS.includes(g)), ...MORE_GROUPS];
-  const more = document.createElement('details');
-  more.className = 'group';
-  more.innerHTML = '<summary>More options (sequence handling, statistics, performance)</summary>';
-  for (const g of order) {
-    const args = groups.get(g);
-    if (!args) continue;
-    const fs = document.createElement('fieldset');
-    const legend = document.createElement('legend');
-    legend.textContent = g;
-    const fields = document.createElement('div');
-    fields.className = 'fields';
-    fields.append(...args.map((a) => makeField(a, v)));
-    fs.append(legend, fields);
-    if (MORE_GROUPS.includes(g)) more.append(fs); else parts.push(fs);
-  }
-  if (more.children.length > 1) parts.push(more);
-  form.replaceChildren(...parts);
+  $('form').replaceChildren(...parts);
   updateCommand();
 }
 
@@ -350,13 +370,20 @@ function commandArgs() {
     const opt = a.short ? `-${a.short}` : `--${a.long}`;
     if (a.positional) positional = state.inputs;
     else if (a.flag) { if (val) out.push(`--${a.long}`); }
-    else if (val !== '' && val !== a.default.join(',')) out.push(opt, val);
+    else if (changed(a, v)) out.push(opt, val);
   }
   return [...out, ...positional];
 }
 
 function updateCommand() {
   $('cmdline').value = ['cpgisle', ...commandArgs()].map(quote).join(' ');
+  const summary = $('advanced-summary');
+  if (summary) {
+    const v = vals();
+    const n = shownArgs().filter((a) => a.advanced && changed(a, v)).length;
+    summary.textContent = `Advanced options${n ? ` (${n} changed)` : ''}`;
+    summary.classList.toggle('changed', n > 0);
+  }
 }
 
 /** Split a command line like a POSIX shell (quotes and backslashes). */

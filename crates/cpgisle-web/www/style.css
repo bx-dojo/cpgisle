@@ -74,7 +74,7 @@ nav a:hover { color: var(--accent); }
 .wrap-row { flex-wrap: wrap; }
 
 button, select, input[type="text"], input[type="number"], textarea { font: inherit; color: inherit; }
-button { border-radius: 6px; border: 1px solid var(--line); background: var(--card); padding: 0.4rem 0.9rem; cursor: pointer; }
+button { white-space: nowrap; border-radius: 6px; border: 1px solid var(--line); background: var(--card); padding: 0.4rem 0.9rem; cursor: pointer; }
 button:hover:not(:disabled) { border-color: var(--accent); }
 button:disabled { opacity: 0.6; cursor: default; }
 button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; padding: 0.5rem 1.4rem; }
@@ -104,6 +104,7 @@ fieldset { border: 0; padding: 0; margin: 1rem 0 0; }
 legend { font-weight: 600; font-size: 0.95rem; padding: 0; margin-bottom: 0.4rem; }
 details.group { margin-top: 0.8rem; border-top: 1px solid var(--line); padding-top: 0.6rem; }
 details.group > summary { cursor: pointer; font-weight: 600; font-size: 0.95rem; }
+details.group > summary.changed { color: var(--accent); }
 .fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 0.7rem 1.2rem; margin-top: 0.5rem; }
 .field { display: flex; flex-direction: column; gap: 0.15rem; min-width: 0; }
 .field > span.label { font-size: 0.9rem; }

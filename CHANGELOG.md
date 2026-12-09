@@ -24,6 +24,10 @@ All notable changes to this project are documented here. The format follows
   checks its internal links (`scripts/build_site.sh`).
 
 ### Changed
+- `-h` lists the common options only; `--help` lists all of them. Advanced
+  options (detector internals, flank widths, merging and clusters, contig
+  selection, output details, `--chunk-size`) are marked in the CLI
+  definition, which the web form also uses.
 - README: badges (CI, crates.io, Bioconda, docs.rs, license), a link to the
   website, and the library crates linked to docs.rs.
 - Crate metadata: `homepage` is the website.

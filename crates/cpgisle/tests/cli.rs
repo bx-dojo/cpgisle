@@ -85,6 +85,44 @@ fn algorithm_help_cites_the_publication() {
     }
 }
 
+/// `-h` lists the regular options; `--help` adds the advanced ones (the web
+/// form shows the same split).
+#[test]
+fn short_help_hides_advanced_options() {
+    let short = cpgisle().args(["detect", "ucsc", "-h"]).output().unwrap();
+    let short = String::from_utf8(short.stdout).unwrap();
+    for regular in ["--min-gc", "--mask", "--shores", "--format", "--output"] {
+        assert!(
+            short.contains(regular),
+            "{regular} missing from -h:\n{short}"
+        );
+    }
+    for advanced in [
+        "--cg-score",
+        "--shore-width",
+        "--contigs",
+        "--chunk-size",
+        "--prefix",
+    ] {
+        assert!(!short.contains(advanced), "{advanced} in -h:\n{short}");
+    }
+    assert!(short.contains("see more with '--help'"), "{short}");
+    let long = cpgisle()
+        .args(["detect", "ucsc", "--help"])
+        .output()
+        .unwrap();
+    let long = String::from_utf8(long.stdout).unwrap();
+    for any in [
+        "--min-gc",
+        "--cg-score",
+        "--shore-width",
+        "--contigs",
+        "--chunk-size",
+    ] {
+        assert!(long.contains(any), "{any} missing from --help");
+    }
+}
+
 #[test]
 fn algorithm_help_lists_option_groups_and_defaults() {
     let assert = cpgisle()

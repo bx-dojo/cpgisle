@@ -645,7 +645,9 @@ algorithm has its own options, and **every default is the value of the
 algorithm's original publication**; any parameter can be overridden, so e.g.
 `detect ucsc --min-length 499 --min-gc 0.55 --min-obs-exp 0.65` applies
 Takai–Jones thresholds to UCSC segments. `cpgisle detect <ALGORITHM> --help`
-lists only the options that apply.
+lists only the options that apply. `-h` lists only the common ones: advanced
+options carry clap's `hide_short_help` (decision 2026-12-09; the web form,
+§16, uses the same split).
 
 | algorithm | method (defaults) | comparisons |
 |---|---|---|
@@ -814,7 +816,10 @@ browser.
   works but `--chunk-size` (default) matters for `hmm`.
 - **Interface.** Plain HTML/CSS/JavaScript (no npm, no bundler); the form is
   generated from the clap definition (argument names, help, defaults, possible
-  values), and the command line is shown and editable. Results: messages,
+  values), and the command line is shown and editable. Options hidden from
+  `-h` (clap `hide_short_help`, shown by `--help`) are the advanced ones: the
+  form puts them in a closed "Advanced options" section that counts those
+  changed from their defaults. Results: messages,
   a feature table, a per-contig plot (features and binned GC / obs/exp), and
   downloads.
 - **Build.** `cargo build -p cpgisle-web --target wasm32-unknown-unknown`,

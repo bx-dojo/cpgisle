@@ -73,6 +73,8 @@ fn argument(a: &Arg) -> Value {
         "default": defaults,
         "choices": choices,
         "hidden": a.is_hide_set(),
+        // Hidden from `-h` (shown by `--help`): an advanced option.
+        "advanced": a.is_hide_short_help_set(),
     })
 }
 
@@ -116,6 +118,14 @@ mod tests {
             .find(|a| a["long"] == "min-gc")
             .unwrap();
         assert_eq!(min_gc["default"][0], "0.5");
+        assert_eq!(min_gc["advanced"], false);
+        let cg_score = ucsc["args"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["long"] == "cg-score")
+            .unwrap();
+        assert_eq!(cg_score["advanced"], true);
         assert!(ucsc["references"].as_str().unwrap().contains("doi:"));
     }
 }
