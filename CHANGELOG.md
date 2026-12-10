@@ -8,7 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.3.1] - 2026-12-10
 
-Documentation and packaging only; detection output is unchanged.
+Documentation, packaging and a debug-build fix; detection output is unchanged.
 
 ### Added
 - Zenodo archive: doi:10.5281/zenodo.25026125 (all versions) in
@@ -20,6 +20,10 @@ Documentation and packaging only; detection output is unchanged.
   between clauses; version headings here use ` - ` (Keep a Changelog).
 
 ### Fixed
+- `cpgcluster`: a contig whose independent dinucleotides are all CpGs (for
+  example `CGCG`) has CpG probability 1, which tripped a debug assertion
+  (`cargo test`, debug builds of the library). Release builds already gave
+  such clusters p-value 1 and do not change.
 - Bioconda recipe: `stdlib('c')` (required by Bioconda's linter), a shorter
   summary, macOS 11.0 as the minimum, and on osx-64 the runner's Xcode SDK
   instead of Bioconda's macOS 10.9 SDK, which lacks symbols the Rust standard

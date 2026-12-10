@@ -226,13 +226,14 @@ fn cluster_p_value(len: u64, n: u64, p: f64) -> (f64, f64) {
 }
 
 /// `ln P(X ≤ k)` for `X` ~ number of failures before the `r`-th success with
-/// success probability `p` (`r ≥ 1`, `0 < p < 1`).
+/// success probability `p` (`r ≥ 1`, `0 < p ≤ 1`).
 ///
 /// Summed in log space from the largest term down, so very small p-values do
-/// not underflow; equals `ln I_p(r, k + 1)`.
+/// not underflow; equals `ln I_p(r, k + 1)`. `p = 1` (a background in which
+/// every independent dinucleotide is a CpG) gives `X = 0` surely, so `0`.
 #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
 pub fn ln_neg_binomial_cdf(r: u64, k: u64, p: f64) -> f64 {
-    debug_assert!(r >= 1 && p > 0.0 && p < 1.0);
+    debug_assert!(r >= 1 && p > 0.0 && p <= 1.0);
     if p >= 1.0 {
         return 0.0;
     }
@@ -382,6 +383,25 @@ mod tests {
         // A long, dense cluster: the p-value is far below f64::MIN_POSITIVE.
         let ln_p = ln_neg_binomial_cdf(2000, 2000, 0.01);
         assert!(ln_p.is_finite() && ln_p < -2000.0, "{ln_p}");
+    }
+
+    #[test]
+    fn all_cpg_contig_has_p_one() {
+        // Every independent dinucleotide is a CpG: p = 1, so no cluster is
+        // denser than expected (p-value 1).
+        assert_eq!(ln_neg_binomial_cdf(1, 0, 1.0), 0.0);
+        assert_eq!(CpgBackground::scan(b"CGCG").cpg_probability(), Some(1.0));
+        let d = CpgclusterDetector::new(CpgclusterParams::default()).unwrap();
+        let bg = d.background(&CpgBackground::scan(b"CGCG")).unwrap();
+        let clusters = d.clusters(b"CGCG", bg);
+        assert_eq!(clusters.len(), 1);
+        assert_eq!(
+            (clusters[0].score, clusters[0].p_value),
+            (Some(0.0), Some(1.0))
+        );
+        // p-value 1 is never below the cut-off.
+        let view = ContigView::whole("t", b"CGCG");
+        assert_eq!(d.detect(&view).unwrap().islands, vec![]);
     }
 
     fn brute_clusters(seq: &[u8], threshold: f64) -> Vec<(u64, u64, u64)> {
