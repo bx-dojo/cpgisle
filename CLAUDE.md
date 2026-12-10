@@ -1,4 +1,4 @@
-# CLAUDE.md — cpgisle
+# CLAUDE.md: cpgisle
 
 Rust CLI + library for **CpG island detection** with pluggable algorithms,
 flexible input/output formats, CpG shore/shelf annotation, island merging and
@@ -9,12 +9,12 @@ clustering, and multithreaded (contig-level, later intra-contig) processing.
 | File | What it holds |
 |---|---|
 | `docs/HANDOFF.md` | Context from the planning session, decisions, open questions, where to start |
-| `docs/DESIGN.md` | Architecture, data model, traits, pipeline, parallelism, formats, CLI — **the contract** |
+| `docs/DESIGN.md` | Architecture, data model, traits, pipeline, parallelism, formats, CLI; **the contract** |
 | `docs/ALGORITHMS.md` | Clean-room algorithm specs + `[VERIFY]` log |
 | `docs/MILESTONES.md` | Ordered milestones with checklists and acceptance criteria |
 | `docs/PRIOR_ART.md` | Existing tools, papers, validation oracles |
 
-If code and DESIGN.md disagree, stop and ask — then update whichever is wrong.
+If code and DESIGN.md disagree, stop and ask, then update whichever is wrong.
 
 ## Workflow rules
 - Work **one milestone at a time** (MILESTONES.md order). Tick checkboxes as you go.
@@ -66,19 +66,19 @@ EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, 
 ```
 
 ## Architecture (short)
-- `crates/cpgisle-core` — pure logic on `&[u8]`: sequence normalization, stats,
+- `crates/cpgisle-core`: pure logic on `&[u8]`: sequence normalization, stats,
   `Detector` trait + algorithms (`ucsc`, `ggf`/`takai-jones` window, `cpgcluster`, `hmm`),
   annotation (flanks, merge, cluster), per-contig pipeline, chunking
   (exact per-detector reconciliation, `rayon` on the caller's pool).
   **No file I/O, no clap.**
-- `crates/cpgisle-io` — format sniffing, readers (FASTA/gz/…, indexed FASTA,
+- `crates/cpgisle-io`: format sniffing, readers (FASTA/gz/…, indexed FASTA,
   2bit), writers (bed, ucsc, tsv, gff3, json/ndjson, bedgraph), HMM
   parameter files (TOML).
-- `crates/cpgisle` — binary: CLI, config validation, threaded runner
+- `crates/cpgisle`: binary: CLI, config validation, threaded runner
   (reader → bounded channel → rayon workers → ordered collector). Its
   library target (`cli`, `config`, `select`, `report`) is shared with the web
   version.
-- `crates/cpgisle-web` — the browser version (DESIGN §16): same command line,
+- `crates/cpgisle-web`: the browser version (DESIGN §16): same command line,
   sequential runner, wasm bindings, page in `www/`. Its output must stay
   byte-identical to the CLI's (`crates/cpgisle/tests/web.rs`).
 - Dependency direction: `cpgisle-web` → `cpgisle` → `cpgisle-io` → `cpgisle-core`. Never reverse.
@@ -106,6 +106,11 @@ EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, 
 - Public items get doc comments; algorithm modules start with a doc comment
   citing the paper and linking the ALGORITHMS.md section.
 - Logging via `tracing` to stderr; stdout is reserved for data output.
+- Writing (docs, comments, help texts, the web page, commit messages): **never
+  use em dashes (U+2014)**. Do not join clauses or sentences with a dash of any kind;
+  use a colon, a comma, parentheses, a semicolon or two sentences. En dashes
+  (–) only for ranges (`60–125×`, `chr7:27,090,001–27,260,000`) and joint
+  names (Takai–Jones, Baum–Welch).
 
 ## Testing expectations
 - Every algorithm: hand-computed unit tests + property test vs a brute-force

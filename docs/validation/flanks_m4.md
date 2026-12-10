@@ -1,4 +1,4 @@
-# M4 validation — shores, shelves and open sea
+# M4 validation: shores, shelves and open sea
 
 Acceptance (MILESTONES M4): cpgisle flanks for the UCSC hg38 islands equal the
 common bedtools recipe, compared as merged intervals.

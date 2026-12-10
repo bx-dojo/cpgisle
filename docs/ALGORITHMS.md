@@ -1,4 +1,4 @@
-# cpgisle — Algorithm specifications
+# cpgisle: algorithm specifications
 
 Clean-room specifications written from published method descriptions. **Do not
 consult or port other tools' source code**; treat them as black-box oracles.
@@ -15,7 +15,7 @@ Common definitions (see DESIGN §3–5):
 
 ---
 
-## 1. `ucsc` — running score / maximal scoring segments
+## 1. `ucsc`: running score / maximal scoring segments
 
 Reference: UCSC `cpgIslandExt` track description (methods): each dinucleotide is
 scored +17 for CG and −1 otherwise, maximally scoring segments are identified, and
@@ -31,7 +31,7 @@ For each position `i ∈ [0, n-1)`: `x_i = cg_score (17)` if CpG at `i`, else
 Find **all maximal scoring subsequences** of `x` using the linear-time algorithm
 of Ruzzo & Tompa (ISMB 1999). A maximal segment always starts and ends on a
 positive element (a CpG), so a segment over score positions `[p, q]` maps to bases
-`[p, q+2)` — islands start with `C` and end with `G`.
+`[p, q+2)`, so islands start with `C` and end with `G`.
 
 Optional `--min-score T` (default 0 → any positive segment) drops segments with
 total score ≤ T before filtering.
@@ -39,7 +39,7 @@ total score ≤ T before filtering.
 **[VERIFIED 2026-11-30]** UCSC's segments are the Ruzzo–Tompa set: `rt` reproduces
 every hg38 chr21/chr22 island exactly (both tables), while the `reset` variant
 (running sum reset at ≤ 0, one segment per positive excursion ending at its
-maximum) misses 30/1183 masked and 70/1832 unmasked islands — the tails after a
+maximum) misses 30/1183 masked and 70/1832 unmasked islands: the tails after a
 running-sum peak. `rt` is the default; `reset` is kept as `--segment-mode reset`.
 See `docs/validation/ucsc_m1.md`.
 
@@ -64,7 +64,7 @@ applies. Property-tested: chunked == whole for both procedures.
 ### Filter (defaults; all configurable)
 - `L > 200` (verified: track description says "length greater than 200 bp"; the
   shortest island in both hg38 tables is 201 bp)
-- `GC > 0.50` — **strict**: the UCSC track text says "50% or greater", but the
+- `GC > 0.50` (**strict**): the UCSC track text says "50% or greater", but the
   published tables reject every segment with GC of exactly 50% (verified
   genome-wide, 9 cases), and cpgisle follows the tables (user decision
   2026-11-30). (`ggf` itself uses `≥ 0.50`; see §2.)
@@ -85,14 +85,14 @@ and chr22. Verified from the track descriptions: `cpgIslandExt` is computed on
 bases → N), `cpgIslandExtUnmasked` on the unmasked sequence. The UCSC chromosome
 FASTA files are soft-masked, so `--mask soft` reproduces `cpgIslandExt` and
 `--mask none` reproduces `cpgIslandExtUnmasked`. In the masked table, `length`
-includes masked (N) bases and `cpgNum`/`gcNum` exclude them — the same N
-convention as DESIGN §4.
+includes masked (N) bases and `cpgNum`/`gcNum` exclude them (the same N
+convention as DESIGN §4).
 - ≥ 95% of UCSC islands have a cpgisle island with reciprocal overlap ≥ 0.9, and
   vice versa; target exact match; document every systematic difference.
 
 ---
 
-## 2. `ggf` and `takai-jones` — threshold / sliding window
+## 2. `ggf` and `takai-jones`: threshold / sliding window
 
 Thresholds originate from Gardiner-Garden & Frommer (1987) and were revised by
 Takai & Jones (PNAS 2002). The two algorithms (`detect ggf`, `detect takai-jones`)
@@ -127,11 +127,11 @@ alone. `W` = window length (200).
    back to `e`). With `j` its start, the island is `[s, j+W)`.
 4. (G, H) Evaluate the whole island; while it fails, trim 1 bp from **both** ends
    at once. Drop it if it gets shorter than `W`.
-5. Resume step 1 at `j+W` (the untrimmed end) — *cpgisle choice, not stated*.
+5. Resume step 1 at `j+W` (the untrimmed end). *cpgisle choice, not stated.*
 6. (I, J) Left to right, join an island to the previous one when the gap
    between them is `< join_gap` bp (default 100: "separated by less than
    100 bp") and the joined region passes ("recalculated to remain within the
-   criteria"); otherwise keep them apart — *cpgisle reading of J*. Joined islands can join further.
+   criteria"); otherwise keep them apart (*cpgisle reading of J*). Joined islands can join further.
 7. Keep islands with length `≥ min_length` (500).
 
 Chunking (M6, DESIGN §8.4): `ggf` windows pass on their own bases, so
@@ -149,7 +149,7 @@ over the reconciled islands. Property-tested: chunked == whole.
 | `ggf` | 200 | 200 | 0.50 | 0.60 | `≥` length, `≥` gc, `>` o/e | union |
 | `takai-jones` | 200 | 500 | 0.55 | 0.65 | `≥` length, `≥` gc, `≥` o/e, `≥` 7 CpGs per window | takai-jones |
 
-Sources (§7): Takai & Jones 2002 abstract — "Regions of DNA of greater than
+Sources (§7): Takai & Jones 2002 abstract: "Regions of DNA of greater than
 500 bp with a G+C equal to or greater than 55% and observed CpG/expected CpG of
 0.65"; the same abstract quotes Gardiner-Garden & Frommer's definition as "a
 200-bp stretch of DNA with a C+G content of 50% and an observed CpG/expected
@@ -171,7 +171,7 @@ islands overlap marceelrf `takai` islands.
 
 ---
 
-## 3. `cpgcluster` — distance-based clustering
+## 3. `cpgcluster`: distance-based clustering
 
 Reference: Hackenberg et al., *CpGcluster: a distance-based algorithm for CpG-island
 detection*, BMC Bioinformatics 7:446 (2006). Key properties: the only search
@@ -190,7 +190,7 @@ clustering step.
 4. Clusters = maximal runs of consecutive CpGs with every `d_i ≤ d_t`
    (inclusive: a cluster ends "when a distance exceeding `d_t` is found"; see §7
    for the tie `d_i = d_t`); hence ≥ 2 CpGs. Region =
-   `[x_first, x_last + 2)` — starts and ends with a CpG.
+   `[x_first, x_last + 2)`, which starts and ends with a CpG.
 5. p-value (eqs. 3–6): `N` = CpGs in the cluster, `L` = its length,
    `n_f = L − 2N` failures, `N − 1` successes (the first CpG is given),
    `p = N_s / n_is` over the same scope as step 3, where `N_s` = CpGs and
@@ -216,7 +216,7 @@ Black-box comparison with the authors' `CpGcluster.pl` 2.0
 
 ---
 
-## 4. `hmm` — hidden Markov models (M7)
+## 4. `hmm`: hidden Markov models (M7)
 
 ### 4.1 Durbin-style model, two-state formulation (M7 core)
 Reference: Durbin, Eddy, Krogh & Mitchison, *Biological Sequence Analysis* (1998),
@@ -256,7 +256,7 @@ distribution `(L_I, L_B) / (L_I + L_B)`.
 
 Observation at `i` is the dinucleotide `(s_{i−1}, s_i)`, emitted under
 `z_i`. `N` handling: an observation involving `N` (either `s_{i−1}` or
-`s_i`), and the first base of a segment (no predecessor), is missing —
+`s_i`), and the first base of a segment (no predecessor), is missing:
 emission probability 1 in both states. Runs of N longer than `--break-n`
 (default 1 000) split the sequence into independent segments; positions in
 those runs belong to no segment (never island, no track value).
@@ -271,7 +271,7 @@ is embedded.
   background state** (as predecessor and at the segment end).
 - `posterior`: forward–backward. Vectors are not normalized at every
   position: both components are multiplied by `2^256` when their sum drops
-  below `2^-256` — exact (a power of two), and the posterior `f_I b_I /
+  below `2^-256`; this is exact (a power of two), and the posterior `f_I b_I /
   (f_I b_I + f_B b_B)` and expected counts are ratios; the log-likelihood
   subtracts `256 ln 2` per rescale. Memory: forward and backward vectors are
   kept only at the ends of the blocks of a fixed grid (65 536 positions;
@@ -342,7 +342,7 @@ reported, not gated). `scripts/validate_hmm.sh`, `docs/validation/hmm_m7.md`.
   - `hmm`: no score; the optional filters (§4.2).
 
   With `--merge-refilter`, a merge whose region fails the filters is not made
-  and the island starts a new group — the same greedy reading as the
+  and the island starts a new group. This is the same greedy reading as the
   Takai–Jones join (§2 step 6). Without it every merge is kept.
 - **Flanks / clusters**: see DESIGN §7.
 
@@ -373,7 +373,7 @@ coordinates instead.
 | `ucsc` writer number formatting | **resolved** 2026-11-30 | `perCpg`/`perGc` = 1 decimal, `obsExp` = 2 decimals, trailing zeros removed (MySQL dump style, e.g. `73`, `1`). UCSC `gcNum` is not the true C+G count but `round(length·perGc/100)` from the rounded `perGc`. cpgisle writes the true count and the exact `obsExp` (no emulation of UCSC artefacts). Verified on all 3015 chr21/chr22 rows. |
 | Takai–Jones procedure steps/constants | **resolved** 2026-12-01 | Methods + Fig. 1 legend read on PMC (PMC122594): steps A–J as in §2 (legend has no step F); extra window condition "at least seven CpGs in these 200 bp" (`--min-cpg`, default 7, decision 2026-12-01); joining gap "less than 100 bp" (`--join-gap`, default 100, decision 2026-12-02). Not stated, so cpgisle choices: scan resumes at the untrimmed island end; trimming stops below `W` bp; a joined island that fails the criteria is not joined. O/E is not defined in the paper → the GGF formula (DESIGN §5). |
 | Takai–Jones length comparison | **resolved** 2026-12-01 | `≥ 500`: the Results text says "≥ 500 bp"; the Abstract's "greater than 500 bp" is prose (decision 2026-12-01). GC `≥ 55%` and O/E `≥ 0.65` are the same in both. |
-| `ggf` comparison operators | **resolved** 2026-11-30 | `≥` 200 bp ("a 200-bp stretch"), `≥` 50% GC ("a C+G content of 50%"), `>` 0.6 O/E ("in excess of 0.6") — wording as quoted in the Takai & Jones 2002 abstract; the 1987 full text is subscription-only. |
+| `ggf` comparison operators | **resolved** 2026-11-30 | `≥` 200 bp ("a 200-bp stretch"), `≥` 50% GC ("a C+G content of 50%"), `>` 0.6 O/E ("in excess of 0.6"); wording as quoted in the Takai & Jones 2002 abstract; the 1987 full text is subscription-only. |
 | CpGcluster distance definition | **resolved** 2026-11-30 | Hackenberg et al. 2006, eq. 2: `d_i = x_{i+1} − x_i − 1` with `x` the positions of the C's (CGCG → 1). |
 | CpGcluster threshold and cluster rule | **resolved** 2026-11-30 | `d_t` = median of the distances "in the chromosome sequence" (per chromosome → default `--stats-scope contig`); the cluster rule is `d_i ≤ d_t` (decision 2026-12-01). The paper is ambiguous at the tie: a cluster grows "while the distances are below `d_t`" but ends "when a distance exceeding `d_t` is found"; `d_i = d_t` is neither. The authors' `CpGcluster.pl` includes the tie, and with `≤` all 5657 chr21/chr22 clusters match it exactly (with `<`: 2787/3056 on chr21, as integer medians make ties frequent). The oracle also confirms per-chromosome statistics (each FASTA file is processed independently). Clusters start and end with a CpG. No length/GC/O/E filter. |
 | CpGcluster p-value parameterization | **resolved** 2026-11-30 | Negative binomial, N−1 successes (first CpG is given), `n_f = L − 2N` failures (eq. 4), `p = N_s / n_is` with `n_is` the independent dinucleotides of the sequence (CpGs included, the forced non-CpG after each CpG excluded; eq. 5); p-value = lower-tail CDF at `n_f` (eq. 6); cut-off 1e-5. Eq. 3 as printed has `C(n_f − (N+1) − 1, (N−1) − 1)`, a typo for the standard `C(n_f + (N−1) − 1, (N−1) − 1)` that the text describes. Median of an even-sized list and the treatment of `N` in `n_is` are not stated: cpgisle uses the mean of the two middle values and excludes dinucleotides containing `N`. Checked against `CpGcluster.pl` on chr21/chr22: all p-values agree within its 3-significant-digit output (max relative difference 5e-3). |

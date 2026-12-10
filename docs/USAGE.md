@@ -1,11 +1,11 @@
-# cpgisle — user guide
+# cpgisle: user guide
 
 This guide covers every subcommand and option and what the output looks like.
 `cpgisle <SUBCOMMAND> --help` (and `cpgisle detect <ALGORITHM> --help`) lists
-the options with their defaults; `-h` lists only the common ones (the
-advanced options — detector internals, flank widths, merging and clusters,
-contig selection, output details, performance — are shown by `--help`). This
-document explains them. The exact
+the options with their defaults; `-h` lists only the common ones, and `--help`
+adds the advanced ones (detector internals, flank widths, merging and
+clusters, contig selection, output details, performance). This document
+explains them. The exact
 algorithm definitions are in [ALGORITHMS.md](ALGORITHMS.md).
 
 - [Subcommands](#subcommands)
@@ -247,7 +247,7 @@ A provenance line (tool version and every result-affecting parameter), then a
 header and one row per feature:
 
 ```
-## cpgisle 0.3.0 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
+## cpgisle 0.3.1 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
 #chrom	start	end	id	kind	side	parents	members	length	cpg	c	g	n	gc_fraction	cpg_fraction	obs_exp	score	p_value	algorithm
 planted	1200	1794	cgi_000001	island	.	.	.	594	72	205	207	0	0.6936	0.2424	1.0078	703	.	ucsc
 ```
@@ -461,7 +461,9 @@ of hg38 (chr7:27,090,001–27,260,000); with `--mask soft`, `ucsc` finds the
 
 ## References
 
-Cite the software ([CITATION.cff](../CITATION.cff)) and the method you used:
+Cite the software (Zenodo,
+[doi:10.5281/zenodo.25026125](https://doi.org/10.5281/zenodo.25026125);
+[CITATION.cff](../CITATION.cff)) and the method you used:
 
 - **ucsc**: Larsen F, Gundersen G, Lopez R, Prydz H (1992). CpG islands as
   gene markers in the human genome. *Genomics* 13:1095–1107.

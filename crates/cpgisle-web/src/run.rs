@@ -2,8 +2,8 @@
 //! contig by contig in input order (DESIGN §16).
 //!
 //! It follows the binary's runner (`crates/cpgisle/src/run.rs`) step by
-//! step — selection and admission, genome-statistics pre-pass, per-contig
-//! pipeline, ID assignment in output order, the same writers — so the
+//! step (selection and admission, genome-statistics pre-pass, per-contig
+//! pipeline, ID assignment in output order, the same writers), so the
 //! outputs are byte-identical; `crates/cpgisle/tests/web.rs` checks this.
 
 use std::collections::HashMap;

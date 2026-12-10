@@ -1,4 +1,4 @@
-# M5 validation — input formats, bgzip output, profile
+# M5 validation: input formats, bgzip output, profile
 
 Acceptance (MILESTONES M5): the same islands from FASTA, bgzip FASTA and 2bit
 of the same genome; bgzipped output readable by a tabix-compatible reader.

@@ -5,9 +5,12 @@
 [![Bioconda](https://img.shields.io/conda/vn/bioconda/cpgisle.svg)](https://bioconda.github.io/recipes/cpgisle/README.html)
 [![docs.rs](https://img.shields.io/docsrs/cpgisle-core?label=docs.rs)](https://docs.rs/cpgisle-core)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25026125.svg)](https://doi.org/10.5281/zenodo.25026125)
 
-**Website and documentation: <https://bx-dojo.github.io/cpgisle/>** ·
-**[Try it in the browser](https://bx-dojo.github.io/cpgisle/app/)** (no upload, no install)
+**▶ Try it in your browser: <https://bx-dojo.github.io/cpgisle/app/>**
+(nothing to install; your files are not uploaded)
+
+Website and documentation: <https://bx-dojo.github.io/cpgisle/>
 
 Fast, multithreaded CpG island detection with several published algorithms
 behind one command line: the UCSC running score, the Gardiner-Garden &
@@ -130,9 +133,12 @@ faster than UCSC's `cpg_lh` (15 s vs 42 s, 243 MB vs 3.2 GB), and on chr21
 
 ## Citing
 
-If you use cpgisle, please cite the software ([CITATION.cff](CITATION.cff))
-and the paper of the algorithm you used (table above; full references in
-[docs/USAGE.md](docs/USAGE.md#references)).
+If you use cpgisle, please cite the software and the paper of the algorithm
+you used (table above; full references in
+[docs/USAGE.md](docs/USAGE.md#references)). The software is archived on
+Zenodo: [doi:10.5281/zenodo.25026125](https://doi.org/10.5281/zenodo.25026125)
+covers all versions (each version also has its own DOI there), and
+[CITATION.cff](CITATION.cff) has the full citation.
 
 ## License
 

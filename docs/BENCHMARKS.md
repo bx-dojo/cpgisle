@@ -1,10 +1,10 @@
-# cpgisle — Benchmarks
+# cpgisle: benchmarks
 
 Reproduce: `cargo bench -p cpgisle-core` (inner loops) and
 `scripts/bench_genome.sh` (whole genome; needs `scripts/fetch_validation_data.sh
 genome` and `hyperfine`).
 
-## M2 — 2026-11-30
+## M2 (2026-11-30)
 
 Machine: Intel Core Ultra 7 255H (16 cores: 6 P + 8 E + 2 LP-E), 30 GB RAM,
 Linux 6.17, NVMe; files in the page cache. rustc 1.100.1, release profile
@@ -52,7 +52,7 @@ further, not needed for the targets:
 Bounded as designed: at most `threads + 2` sequences are resident (one per
 worker, one queued, one being read); chr1 is 248 Mb, so the bound is
 ≈ (threads + 2) × 250 MB. Actual use is far lower because the reader, not the
-workers, sets the pace — workers are mostly idle, waiting for the next contig.
+workers, sets the pace: workers are mostly idle, waiting for the next contig.
 
 ### Determinism
 
@@ -81,7 +81,7 @@ Revised targets (DESIGN §14): keep ≤ 60 s as the hard limit; add "sequential
 input: wall time within 15% of reader-only time at ≥ 4 threads" (met: 5.29 vs
 4.82 s, 16.92 vs 16.39 s).
 
-## M5 — 2026-12-08: random-access input (LPT)
+## M5 (2026-12-08): random-access input (LPT)
 
 Same machine and build as M2. Command:
 `cpgisle detect ucsc --mask soft -q -t T hg38.fa -o out.bed`, where `hg38.fa`
@@ -107,7 +107,7 @@ Other inputs at 8 threads (with `--shores --shelves -f tsv`): bgzip + `.gzi`
 takes 3.96 s, 2bit 2.59 s, stdin 5.40 s, and plain gzip 13.19 s
 (`docs/validation/formats_m5.md`).
 
-## M6 — 2026-12-08: intra-contig chunking
+## M6 (2026-12-08): intra-contig chunking
 
 Same machine and command as M5, from `scripts/validate_chunking.sh` (single
 runs, `/usr/bin/time`; the desktop was in use, so expect ±5%). Outputs are
@@ -141,7 +141,7 @@ workers render the text and bgzip blocks are compressed in parallel:
 | TSV, all four metrics, `.gz` | 39.9 s | 13.7 s |
 | bedGraph, `gc` | 13.8 s | 8.8 s |
 
-## M7 — 2026-12-09: `hmm`
+## M7 (2026-12-09): `hmm`
 
 Same machine, `hg38.fa` + `.fai`, `--mask soft`, 16 threads, single runs
 (`scripts/validate_hmm.sh`; details in `docs/validation/hmm_m7.md`):
@@ -158,13 +158,13 @@ Same machine, `hg38.fa` + `.fai`, `--mask soft`, 16 threads, single runs
 Single thread, chr1: Viterbi 2.84 s, posterior 8.6 s (ucsc 1.27 s). Each
 sequential step of the recurrences costs about 11 ns here: Viterbi is one
 pass with 2-bit backpointers; the posterior needs four passes (forward and
-backward checkpoints, then both again per block) — an earlier version with
+backward checkpoints, then both again per block). An earlier version with
 a division and a logarithm per base was 9.4 s. Interleaving several blocks'
 recurrences in one loop would overlap their latencies; not done (no
 performance target for the HMM). Writing the track costs about 3 s of
 formatting on top of the posterior.
 
-## M8 — 2026-12-09: comparison with other tools
+## M8 (2026-12-09): comparison with other tools
 
 `scripts/bench_tools.sh` (same machine and build; single runs with
 `/usr/bin/time`, inputs in the page cache; cpgisle at 1 and 16 threads).
@@ -251,7 +251,7 @@ Reading:
 - **marceelrf/cpg, EMBOSS, CpGcluster.pl** take 20–70 s for chr21, where
   cpgisle needs 0.3–0.7 s on one thread (60–125× faster).
 
-## M9 — 2026-12-09: web version (WebAssembly, one thread)
+## M9 (2026-12-09): web version (WebAssembly, one thread)
 
 Same machine; Google Chrome 157 (headless), the page served locally, files
 added through the file input (read with `FileReaderSync`, 4 MB slices).

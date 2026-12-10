@@ -145,7 +145,7 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
     notes = []
 
-    # planted.fa — one contig, one planted island.
+    # planted.fa: one contig, one planted island.
     rng = random.Random(1)
     seq = build(rng, 3000, [(1200, 1800)])
     (out / "planted.fa").write_text(record("planted", seq))
@@ -153,11 +153,11 @@ def main() -> None:
     notes.append("| `planted.fa` | `planted` 3000 bp; island planted at `[1200, 1800)` |")
     notes.append("| `planted.fa.gz` | gzip of `planted.fa` |")
 
-    # all_n.fa — one contig of N only.
+    # all_n.fa: one contig of N only.
     (out / "all_n.fa").write_text(record("all_n", "N" * 500))
     notes.append("| `all_n.fa` | `all_n` 500 bp, all `N` |")
 
-    # lowercase.fa — island soft-masked (lowercase), IUPAC codes in background.
+    # lowercase.fa: island soft-masked (lowercase), IUPAC codes in background.
     rng = random.Random(2)
     seq = list(build(rng, 3000, [(1200, 1800)]))
     for i in range(1200, 1800):
@@ -171,7 +171,7 @@ def main() -> None:
         "`W` @2500, `-` @2501 (all become `N`) |"
     )
 
-    # crlf.fa — CRLF line endings, two records.
+    # crlf.fa: CRLF line endings, two records.
     rng = random.Random(3)
     text = record("crlf1", build(rng, 1000, [(300, 700)]), "\r\n")
     text += record("crlf2", build(rng, 400, []), "\r\n")
@@ -181,7 +181,7 @@ def main() -> None:
         "`crlf2` 400 bp background |"
     )
 
-    # multi.fa — several records, header descriptions, a short contig.
+    # multi.fa: several records, header descriptions, a short contig.
     rng = random.Random(4)
     text = record("chrA first contig with a description", build(rng, 2000, [(800, 1300)]))
     text += record("chrB", build(rng, 800, []))
@@ -194,7 +194,7 @@ def main() -> None:
         "`chrD` 2500 bp, islands `[300, 700)` and `[1500, 1900)` |"
     )
 
-    # genome.* — one sequence set in every input format.
+    # genome.*: one sequence set in every input format.
     rng = random.Random(5)
     masked = list(build(rng, 3000, [(1200, 1800), (2300, 2700)]))
     for i in range(1200, 1800):
