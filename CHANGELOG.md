@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- Releases are published to crates.io automatically when the GitHub release
+  is published (`crates.yml`, crates.io Trusted Publishing; no stored token).
+
 ## [0.3.1] - 2026-12-10
 
 Documentation, packaging and a debug-build fix; detection output is unchanged.
