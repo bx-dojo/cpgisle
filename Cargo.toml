@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 # Minimum supported Rust version: the first release with edition 2024.
 rust-version = "1.85"
@@ -20,9 +20,9 @@ categories = ["science", "command-line-utilities"]
 
 [workspace.dependencies]
 # Internal crates (dependency direction: cpgisle -> cpgisle-io -> cpgisle-core).
-cpgisle-core = { path = "crates/cpgisle-core", version = "0.3.0" }
+cpgisle-core = { path = "crates/cpgisle-core", version = "0.3.1" }
 # cpgisle-io without its C codecs (features `xz`, `zstd`); members enable them.
-cpgisle-io = { path = "crates/cpgisle-io", version = "0.3.0", default-features = false }
+cpgisle-io = { path = "crates/cpgisle-io", version = "0.3.1", default-features = false }
 
 # Libraries
 # xz and zstd are C libraries: enabled by cpgisle-io's `xz` / `zstd` features.
