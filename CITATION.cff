@@ -7,8 +7,8 @@ type: software
 authors:
   - given-names: Takaya
     family-names: Saito
-version: 0.3.0
-date-released: "2026-12-09"
+version: 0.3.1
+date-released: "2026-12-10"
 # Zenodo concept DOI: all versions, resolves to the latest.
 doi: 10.5281/zenodo.25026125
 identifiers:
