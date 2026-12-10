@@ -52,25 +52,36 @@ git push origin main develop "v$v"
 The tag starts `release.yml`. It tests and builds binaries for Linux
 x86_64/aarch64, macOS arm64/x86_64 and Windows x86_64, then creates a **draft**
 GitHub release with the archives, `SHA256SUMS` and the CHANGELOG section as
-notes. Check it, then publish it on GitHub.
+notes. Check it, then publish it on GitHub
+(`gh release edit "v$v" --draft=false --latest`). Publishing it starts the
+crates.io upload (§4) and the Zenodo archive.
 
 Pushing `main` also runs `pages.yml`, which rebuilds the website
 (`https://bx-dojo.github.io/cpgisle/`) from the released docs. One-time setup:
 Settings → Pages → Source: GitHub Actions (Pages needs a public repository or
 a paid plan).
 
-## 4. crates.io (maintainer)
+## 4. crates.io (automatic)
 
-In dependency order (each must be on the index before the next one builds):
+Publishing the GitHub release starts `crates.yml`, which checks that the tag
+matches the version in `Cargo.toml` and runs `cargo publish --workspace`
+(cpgisle-core, cpgisle-io, cpgisle, in dependency order; `cpgisle-web` is not
+published). It authenticates with crates.io Trusted Publishing, so no API
+token is stored in the repository. Check the run under Actions → crates.io. A
+published version cannot be replaced, only yanked.
 
-```bash
-cargo publish -p cpgisle-core
-cargo publish -p cpgisle-io
-cargo publish -p cpgisle
-```
+The release must be published by a person (in the browser or with `gh`):
+GitHub does not start workflows for events caused by a workflow's own token.
 
-(or `cargo publish --workspace`, which does the same in order). A published
-version cannot be replaced, only yanked.
+If the run fails, fix the cause and run it again by hand (Actions →
+crates.io → Run workflow, with the tag), or publish locally with
+`cargo publish -p <crate>` for the crates that are still missing.
+
+One-time setup (done for cpgisle-core, cpgisle-io and cpgisle): on
+crates.io, each crate's Settings → Trusted Publishing names the repository
+`bx-dojo/cpgisle`, the workflow `crates.yml` and the environment `crates-io`.
+A new crate in the workspace must be published once by hand before it can be
+set up this way.
 
 ## 5. Bioconda (maintainer)
 
