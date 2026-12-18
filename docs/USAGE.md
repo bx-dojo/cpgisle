@@ -156,7 +156,9 @@ joined when the joined region still passes; `--join-gap 0` disables joining.
 
 Neighbouring CpGs closer than a distance threshold form clusters (Hackenberg
 et al. 2006). The threshold is the `--distance-percentile` (50, the median)
-of all CpG-to-CpG distances in the contig. With `--stats-scope genome` it is
+of the distances between neighbouring CpGs in the contig. Distances with an
+`N` between the two CpGs are left out: an assembly gap has a conventional
+length, so such a distance was never measured. With `--stats-scope genome` it is
 taken over all input contigs instead, which reads the input twice. A cluster
 is kept when its negative-binomial p-value is below `--max-p-value` (1e-5).
 There are no length, GC or obs/exp filters. The TSV `p_value` column holds

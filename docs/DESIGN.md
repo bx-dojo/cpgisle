@@ -613,8 +613,8 @@ One row per selected contig, in input order, then a `#total` comment line.
 `acgt = length − n`; `gc_fraction`, `cpg_fraction` and `obs_exp` are computed
 over the ACGT bases (unlike island statistics, which include N in the length),
 so assembly gaps do not dilute them. `cpg_median_distance` is the median
-distance between neighbouring CpGs (CpGcluster's default threshold, ALGORITHMS
-§3). Fractions have 4 decimals; a whole-number median has none. Undefined
+distance between neighbouring CpGs, leaving out those with an `N` between the
+two (CpGcluster's default threshold, ALGORITHMS §3). Fractions have 4 decimals; a whole-number median has none. Undefined
 values (no ACGT bases, fewer than two CpGs) are `.`.
 
 ## 11. CLI

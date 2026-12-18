@@ -3,7 +3,8 @@
 //!
 //! Hackenberg et al., "CpGcluster: a distance-based algorithm for CpG-island
 //! detection", BMC Bioinformatics 7:446 (2006). Neighbouring CpGs no farther
-//! apart than the median CpG distance (`d_i ≤ d_t`) form clusters; a cluster with `N`
+//! apart than the median CpG distance (`d_i ≤ d_t`) form clusters (distances
+//! across an `N` are left out of the median); a cluster with `N`
 //! CpGs over `L` bp is kept if the probability of `N − 1` further CpGs among
 //! `L − 2N` independent non-CpG dinucleotides (lower tail of the negative
 //! binomial) is below the cut-off. Spec and verification: `docs/ALGORITHMS.md`
@@ -164,6 +165,8 @@ struct Run {
 }
 
 /// Whether a distance between neighbouring CpGs joins them (inclusive).
+/// An `N` between them does not prevent it (ALGORITHMS §7): whatever the
+/// unknown bases are, the true distances there are no longer.
 #[allow(clippy::cast_precision_loss)] // distances are far below 2^52
 fn within(d: usize, threshold: f64) -> bool {
     d as f64 <= threshold
@@ -451,6 +454,47 @@ mod tests {
         };
         assert_eq!(d.clusters(seq, bg(1.5)), vec![]);
         assert_eq!(d.clusters(seq, bg(2.0)).len(), 1);
+    }
+
+    /// Regression (cpgisle-analyses DEFECTS `cpgcluster-n-runs`): two records
+    /// that differ only in 10 A vs 10 N between the fifth and sixth CpG
+    /// (distances 5, 8, 5, 8, 30). With the N run the distance 30 is left out
+    /// of the median (8 → 6.5), so the cluster splits.
+    #[test]
+    fn n_run_distance_is_left_out_of_the_median() {
+        let a = b"AAAAAAAAAAAAAAAAAAAACGAAAACGAAAAAAACGAAAACGAAAAAAACGAAAAAAAAAAAAAAAAAAAAAAAAAAAAACGAAAAAAAAAAAAAAAAAAAA";
+        let n = b"AAAAAAAAAAAAAAAAAAAACGAAAACGAAAAAAACGAAAACGAAAAAAACGAAAAAAAAAANNNNNNNNNNAAAAAAAAACGAAAAAAAAAAAAAAAAAAAA";
+        let d = CpgclusterDetector::new(CpgclusterParams {
+            max_p_value: 1.0,
+            ..CpgclusterParams::default()
+        })
+        .unwrap();
+        let regions = |seq: &[u8]| -> (f64, Vec<(u64, u64)>) {
+            let bg = d.background(&CpgBackground::scan(seq)).unwrap();
+            let out = d.detect(&ContigView::whole("t", seq)).unwrap();
+            (
+                bg.threshold,
+                out.islands.iter().map(|i| (i.start, i.end)).collect(),
+            )
+        };
+        assert_eq!(regions(a), (8.0, vec![(20, 52)]));
+        assert_eq!(regions(n), (6.5, vec![(20, 28), (35, 43)]));
+    }
+
+    #[test]
+    fn cpgs_across_a_short_n_run_are_joined() {
+        // CpGs at 0 and 3 (distance 2) with an N between (decision
+        // 2026-12-18, ALGORITHMS §7): left out of the median, but joined
+        // when within the threshold.
+        let bg = Background {
+            threshold: 10.0,
+            cpg_probability: 0.1,
+        };
+        let d = CpgclusterDetector::new(CpgclusterParams::default()).unwrap();
+        for seq in [&b"CGACGA"[..], b"CGNCGA"] {
+            let c = d.clusters(seq, bg);
+            assert_eq!((c.len(), c[0].start, c[0].end), (1, 0, 5));
+        }
     }
 
     #[test]
