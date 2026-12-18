@@ -122,6 +122,10 @@ faster than UCSC's `cpg_lh` (15 s vs 42 s, 243 MB vs 3.2 GB), and on chr21
 60–125× faster than marceelrf/cpg, EMBOSS `newcpgreport` and
 `CpGcluster.pl` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
 
+Comparisons with the original tools on hg38, mm39 and danRer11, and scores
+against reference sets of non-methylated regions:
+<https://bx-dojo.github.io/cpgisle-analyses/>.
+
 ## Validation
 
 - `ucsc` reproduces the coordinates of the UCSC hg38 `cpgIslandExt` track on

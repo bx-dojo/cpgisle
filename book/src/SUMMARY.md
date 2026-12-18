@@ -8,6 +8,7 @@
 - [Web app](web.md)
 - [Algorithms](docs/ALGORITHMS.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Comparisons](comparisons.md)
 - [Citing](citing.md)
 
 # Validation
