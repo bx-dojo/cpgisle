@@ -639,6 +639,57 @@ fn cpgcluster_reports_p_values_and_genome_scope_runs() {
     assert!(tsv.contains("stats_scope=contig"));
 }
 
+/// Regression (cpgisle-analyses DEFECTS `cpgcluster-n-runs`): the records
+/// differ only in 10 A vs 10 N between the fifth and sixth CpG (distances 5,
+/// 8, 5, 8, 30). The distance across the N run is left out of the median
+/// (threshold 8 → 6.5), so `gap_N` splits into two clusters.
+#[test]
+fn cpgcluster_leaves_distances_across_n_out_of_the_median() {
+    let records = [
+        (
+            "gap_A",
+            "AAAAAAAAAAAAAAAAAAAACGAAAACGAAAAAAACGAAAACGAAAAAAACGAAAAAAAAAAAAAAAAAAAAAAAAAAAAACGAAAAAAAAAAAAAAAAAAAA",
+            vec![(20, 52)],
+        ),
+        (
+            "gap_N",
+            "AAAAAAAAAAAAAAAAAAAACGAAAACGAAAAAAACGAAAACGAAAAAAACGAAAAAAAAAANNNNNNNNNNAAAAAAAAACGAAAAAAAAAAAAAAAAAAAA",
+            vec![(20, 28), (35, 43)],
+        ),
+    ];
+    for (name, seq, want) in records {
+        let mut fa = tempfile::Builder::new().suffix(".fa").tempfile().unwrap();
+        std::io::Write::write_all(&mut fa, format!(">{name}\n{seq}\n").as_bytes()).unwrap();
+        let run = |threads: &str| {
+            detect_path_with(
+                "cpgcluster",
+                fa.path(),
+                &[
+                    "-q",
+                    "--max-p-value",
+                    "1",
+                    "-f",
+                    "bed",
+                    "--threads",
+                    threads,
+                ],
+            )
+        };
+        let bed = run("1");
+        assert_eq!(bed, run("8"));
+        let got: Vec<(u64, u64)> = bed
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                assert_eq!(f[0], name);
+                (f[1].parse().unwrap(), f[2].parse().unwrap())
+            })
+            .collect();
+        assert_eq!(got, want, "{name}");
+    }
+}
+
 /// Run `stats` with `args`, expect success, return stdout.
 fn stats(args: &[&str]) -> String {
     let out = cpgisle().arg("stats").args(args).output().unwrap();

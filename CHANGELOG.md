@@ -6,6 +6,28 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-18
+
+`detect cpgcluster` and `stats`: CpG distances across an `N` are left out of
+the distance threshold and the median.
+
+### Fixed
+- `detect cpgcluster`: distances between two CpGs with an `N` between them
+  are left out of the list the distance threshold (`--distance-percentile`,
+  the median by default) is taken from, with `--stats-scope contig` and
+  `genome` alike. An assembly gap has a conventional length, so such a
+  distance was never measured. Output changes only for contigs with such
+  distances: on danRer11 chr9 the median goes from 25 to 24 and the default
+  run reports 6 453 clusters instead of 6 585, the same as `CpGcluster.pl`.
+  The hg38 primary chromosomes are unchanged. CpGs with an `N` between them
+  are still joined when their distance is within the threshold
+  (ALGORITHMS §3, §7).
+- `cpgisle stats`: `cpg_median_distance` leaves out the same distances.
+
+### Added
+- Releases are published to crates.io automatically when the GitHub release
+  is published (`crates.yml`, crates.io Trusted Publishing; no stored token).
+
 ## [0.3.1] - 2026-12-10
 
 Documentation, packaging and a debug-build fix; detection output is unchanged.
@@ -123,7 +145,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.0
 [0.2.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.2.0
