@@ -6,6 +6,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-18
+
+`detect cpgcluster` and `stats`: CpG distances across an `N` are left out of
+the distance threshold and the median.
+
 ### Fixed
 - `detect cpgcluster`: distances between two CpGs with an `N` between them
   are left out of the list the distance threshold (`--distance-percentile`,
@@ -140,7 +145,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.3.2...HEAD
+[0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.0
 [0.2.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.2.0
