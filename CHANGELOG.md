@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- `detect cpgcluster`: distances between two CpGs with an `N` between them
+  are left out of the list the distance threshold (`--distance-percentile`,
+  the median by default) is taken from, with `--stats-scope contig` and
+  `genome` alike. An assembly gap has a conventional length, so such a
+  distance was never measured. Output changes only for contigs with such
+  distances: on danRer11 chr9 the median goes from 25 to 24 and the default
+  run reports 6 453 clusters instead of 6 585, the same as `CpGcluster.pl`.
+  The hg38 primary chromosomes are unchanged. CpGs with an `N` between them
+  are still joined when their distance is within the threshold
+  (ALGORITHMS §3, §7).
+- `cpgisle stats`: `cpg_median_distance` leaves out the same distances.
+
 ### Added
 - Releases are published to crates.io automatically when the GitHub release
   is published (`crates.yml`, crates.io Trusted Publishing; no stored token).
