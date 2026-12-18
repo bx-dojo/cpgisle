@@ -122,7 +122,8 @@ impl Composition {
 
 /// Distribution of distances between neighbouring CpGs (CpGcluster,
 /// ALGORITHMS §3): `d = x_{i+1} − x_i − 1` with `x` the positions of the C's.
-/// Integer counts, so merging is exact and order-independent.
+/// Integer counts, so merging is exact and order-independent. The scanners
+/// leave out distances with an `N` between the two CpGs (never measured).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DistanceHistogram {
     /// Counts of distances below `SMALL`, indexed by distance.
@@ -213,7 +214,7 @@ impl DistanceHistogram {
 /// histogram, CpG count `N_s` and independent dinucleotides `n_is`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CpgBackground {
-    /// Distances between neighbouring CpGs.
+    /// Distances between neighbouring CpGs without an `N` between them.
     pub distances: DistanceHistogram,
     /// CpG dinucleotides.
     pub cpg: u64,
@@ -231,18 +232,24 @@ impl CpgBackground {
     /// [`Self::scan`] over pieces of `chunk_size` dinucleotide positions in
     /// parallel (`0` = one piece). Counts add up; the distance from the last
     /// CpG of the pieces so far to the first CpG of the next piece is added
-    /// when they are merged, so the result is identical.
+    /// when they are merged (unless an `N` lies between them), so the result
+    /// is identical.
     pub fn scan_chunked(seq: &[u8], chunk_size: u64) -> Self {
         let positions = seq.len().saturating_sub(1);
         let parts = map_pieces(&pieces(positions, chunk_size), |r| ScanPart::scan(seq, r));
         let mut bg = Self::default();
         let (mut valid, mut forced) = (0u64, 0u64);
-        let mut last_c: Option<usize> = None;
+        let (mut last_c, mut last_n): (Option<usize>, Option<usize>) = (None, None);
         for part in parts {
             if let (Some(prev), Some(first)) = (last_c, part.first_c) {
-                bg.distances.add((first - prev - 1) as u64);
+                let gap =
+                    last_n.is_some_and(|j| j > prev) || part.first_n.is_some_and(|j| j < first);
+                if !gap {
+                    bg.distances.add((first - prev - 1) as u64);
+                }
             }
             last_c = part.last_c.or(last_c);
+            last_n = part.last_n.or(last_n);
             bg.distances.merge(&part.distances);
             bg.cpg += part.cpg;
             valid += part.valid;
@@ -276,6 +283,9 @@ struct ScanPart {
     forced: u64,
     first_c: Option<usize>,
     last_c: Option<usize>,
+    /// First and last `N` among the bases starting the piece's dinucleotides.
+    first_n: Option<usize>,
+    last_n: Option<usize>,
 }
 
 impl ScanPart {
@@ -287,15 +297,21 @@ impl ScanPart {
         // stay in registers.
         let (mut cpg, mut valid, mut forced) = (0u64, 0u64, 0u64);
         let (mut first_c, mut last_c) = (None, None::<usize>);
+        let (mut first_n, mut last_n) = (None, None::<usize>);
         if !positions.is_empty() {
             let base = positions.start;
             for (j, w) in seq[base..=positions.end].windows(2).enumerate() {
+                if w[0] == b'N' {
+                    first_n.get_or_insert(base + j);
+                    last_n = Some(base + j);
+                }
                 valid += u64::from(w[0] != b'N' && w[1] != b'N');
                 if w == b"CG" {
                     let i = base + j;
                     cpg += 1;
                     forced += u64::from(seq.get(i + 2).is_some_and(|&b| b != b'N'));
-                    if let Some(prev) = last_c {
+                    // An N after the previous CpG lies between the two.
+                    if let Some(prev) = last_c.filter(|&p| last_n.is_none_or(|n| n < p)) {
                         distances.add((i - prev - 1) as u64);
                     }
                     first_c.get_or_insert(i);
@@ -310,6 +326,8 @@ impl ScanPart {
             forced,
             first_c,
             last_c,
+            first_n,
+            last_n,
         }
     }
 }
@@ -450,7 +468,8 @@ mod tests {
         assert_eq!(s.gc_fraction, Some(4.0 / 6.0));
         assert_eq!(s.cpg_fraction, Some(2.0 / 6.0));
         assert_eq!(s.obs_exp, Some(2.0 * 6.0 / 4.0));
-        assert_eq!(s.median_cpg_distance, Some(6.0)); // 8 − 1 − 1
+        // The only distance (8 − 1 − 1 = 6) crosses the N run: left out.
+        assert_eq!(s.median_cpg_distance, None);
         let none = CompositionSummary::new(
             &Composition::count(b"NNN"),
             &DistanceHistogram::default(),
@@ -558,8 +577,40 @@ mod tests {
         assert_eq!(DistanceHistogram::default().percentile(50.0), None);
     }
 
+    #[test]
+    fn distances_across_n_are_left_out() {
+        // CpGs at 0, 3, 9, 12: distances 2, 5 (across the N), 2.
+        let bg = CpgBackground::scan(b"CGACGANAACGACG");
+        assert_eq!(bg.cpg, 4);
+        assert_eq!(bg.distances.total(), 2);
+        assert_eq!(bg.distances.percentile(100.0), Some(2.0));
+        // Same across every piece boundary.
+        for chunk in 1..14 {
+            assert_eq!(CpgBackground::scan_chunked(b"CGACGANAACGACG", chunk), bg);
+        }
+        // An N right before or after a CpG still lies between the two.
+        assert_eq!(CpgBackground::scan(b"CGNCG").distances.total(), 0);
+        assert_eq!(CpgBackground::scan(b"CGCGNNCGCG").distances.total(), 2);
+    }
+
     proptest::proptest! {
         #![proptest_config(proptest::prelude::ProptestConfig::with_cases(512))]
+
+        /// The distance histogram holds exactly the distances between
+        /// neighbouring CpGs with no N between them (brute force).
+        #[test]
+        fn distances_match_brute_force(seq in crate::chunk::mosaic()) {
+            let xs: Vec<usize> = (0..seq.len().saturating_sub(1))
+                .filter(|&i| &seq[i..i + 2] == b"CG")
+                .collect();
+            let mut want = DistanceHistogram::default();
+            for w in xs.windows(2) {
+                if !seq[w[0]..w[1]].contains(&b'N') {
+                    want.add((w[1] - w[0] - 1) as u64);
+                }
+            }
+            proptest::prop_assert_eq!(CpgBackground::scan(&seq).distances, want);
+        }
 
         /// Chunked counting equals whole-sequence counting.
         #[test]
