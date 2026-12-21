@@ -166,6 +166,10 @@ formatting on top of the posterior.
 
 ## M8 (2026-12-09): comparison with other tools
 
+More tools and genomes (mm39, danRer11), and scores against reference sets
+of non-methylated regions, are on the
+[comparisons website](https://bx-dojo.github.io/cpgisle-analyses/).
+
 `scripts/bench_tools.sh` (same machine and build; single runs with
 `/usr/bin/time`, inputs in the page cache; cpgisle at 1 and 16 threads).
 Every other tool is run as a black box (clean-room rule):
