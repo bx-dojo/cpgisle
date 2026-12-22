@@ -2046,11 +2046,15 @@ fn measures_usage_errors() {
             .code(2)
             .stderr(predicate::str::contains(message));
     }
-    // The flank contrast alone needs one pass, so stdin works; --bed-extra
-    // has room for the columns.
+}
+
+/// The flank contrast alone needs one pass, so stdin works; `--bed-extra`
+/// has room for the column.
+#[test]
+fn flank_contrast_works_on_stdin_and_in_bed_extra() {
     let out = cpgisle()
         .args(["detect", "ucsc", "--measures", "flank", "--bed-extra", "-"])
-        .write_stdin(fs::read(genome).unwrap())
+        .write_stdin(fs::read(fixture("genome.fa")).unwrap())
         .assert()
         .success();
     let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();

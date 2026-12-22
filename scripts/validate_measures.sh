@@ -92,4 +92,7 @@ for alg in algorithms:
     print(f"| `{alg}` | {cells[0][0]} | {cells[0][1]} | {cells[1][1]} | {secs} s, {int(kb) / 1048576:.1f} GiB |")
 sys.exit(1 if bad else 0)
 PY
-grep -h 'k-mer copy numbers' "$WORK"/*.log | sed 's/.*k-mer copy/k-mer copy/'
+for alg in "$@"; do
+    echo "$alg: $(sed -n 's/.*\(k-mer copy numbers\)/\1/p' "$WORK/$alg.log")"
+    rm "$WORK/$alg.plain.ndjson"
+done

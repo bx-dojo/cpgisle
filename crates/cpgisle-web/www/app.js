@@ -11,7 +11,7 @@ const FILE_ARGS = new Set(['islands', 'genome', 'chrom_sizes', 'params', 'contig
 /** Order of the option groups (clap help headings). Options the CLI hides
  * from `-h` (shown by `--help`) are advanced: they go under "Advanced
  * options", closed at first. */
-const GROUP_ORDER = ['Input', 'Thresholds', 'Algorithm', 'Sequence', 'Annotation', 'Output', 'Statistics', 'Performance'];
+const GROUP_ORDER = ['Input', 'Thresholds', 'Algorithm', 'Sequence', 'Annotation', 'Measures', 'Output', 'Statistics', 'Performance'];
 const KINDS = ['island', 'shore', 'shelf', 'open_sea', 'cluster'];
 const KIND_LABEL = { island: 'islands', shore: 'shores', shelf: 'shelves', open_sea: 'open sea', cluster: 'clusters' };
 const PAGE = 100;
@@ -220,7 +220,8 @@ function fieldLabel(a) {
 }
 
 function makeField(a, v) {
-  const wrap = document.createElement('label');
+  // (Checkbox lists have a label each, so their field is not one.)
+  const wrap = document.createElement(a.choices.length && a.multiple ? 'div' : 'label');
   wrap.className = 'field';
   const label = document.createElement('span');
   label.className = 'label';
@@ -275,6 +276,25 @@ function makeField(a, v) {
     input.append(none, ...state.files.map((f) => new Option(f.name, f.name)));
     input.value = v[a.id] || '';
     input.onchange = () => { v[a.id] = input.value; updateCommand(); };
+  } else if (a.choices.length && a.multiple) {
+    // Several of a list of choices: comma-separated on the command line.
+    input = document.createElement('div');
+    input.className = 'inputs-list';
+    for (const c of a.choices) {
+      const l = document.createElement('label');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = v[a.id].split(',').includes(c.name);
+      cb.onchange = () => {
+        const set = new Set(v[a.id].split(','));
+        if (cb.checked) set.add(c.name); else set.delete(c.name);
+        v[a.id] = a.choices.map((x) => x.name).filter((n) => set.has(n)).join(',');
+        updateCommand();
+      };
+      if (c.help) l.title = c.help;
+      l.append(cb, ` ${c.name}`);
+      input.append(l);
+    }
   } else if (a.choices.length) {
     input = document.createElement('select');
     input.append(...a.choices.map((c) => {
