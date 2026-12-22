@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- `--measures kmer,flank` for `detect` and `annotate --genome`: two optional
+  island columns (ALGORITHMS §8). `kmer_copies` is the median number of times
+  the island's k-mers occur in the whole input, high in repeats, and needs no
+  repeat annotation; it reads the input twice. `flank_contrast` is the log2
+  ratio of the island's CpG density to that of its 2 kb flanks. Both are in
+  TSV, JSON, NDJSON, GFF3 and `--bed-extra`. Output without the option is
+  unchanged.
+- `--kmer-exclude-regex`: sequences to leave out of the k-mer counts, e.g.
+  alternative haplotypes.
+
+### Changed
+- Library: `cpgisle_core::region::Feature` has a new field `measures`,
+  `PipelineOptions` and `cpgisle_io::output::WriterOptions` have a new field
+  `measures`. Code that builds these structs field by field must add it.
+
 ## [0.3.2] - 2026-12-18
 
 `detect cpgcluster` and `stats`: CpG distances across an `N` are left out of

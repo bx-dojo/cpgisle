@@ -130,6 +130,15 @@ evaluated against experimental non-methylated regions in several vertebrates,
 with a per-organism null. Any claim of novelty is limited to that, and is
 made only after the analyses show the measures add to the existing columns.
 
+Analyses done 2026-12-22 (cpgisle-analyses `reports/island-measures.md`): the
+k-mer copy number adds to the existing columns in human, mouse and zebrafish for
+every detector, and does about as well as soft-masking; the flank contrast adds
+a little. Both are implemented (ALGORITHMS §8). Complexity, CpG spacing and
+CpG_MI added little or nothing, and the shuffled-genome null depends mostly on
+its window size and misses the calls on repeats, so it is not a false-discovery
+rate; none of these is implemented. The k-mer measure is the WindowMasker/Red
+idea applied per island and is not claimed as new.
+
 ## Gap our tool fills
 No existing tool combines: multiple algorithm families behind one CLI,
 multithreading, native shores/shelves/merge/cluster, many input/output formats,

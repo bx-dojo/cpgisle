@@ -431,10 +431,13 @@ are held until the end:
    because `k` depends on the length of everything counted.
 2. **Table**: the distinct canonical k-mers of the islands, as a sorted array
    of mixed (bijectively hashed) 64-bit codes with a bucket index over their
-   top bits and one 32-bit counter each: at most 16 bytes per k-mer.
+   top bits, one 32-bit counter each, and a bitmap that rejects most k-mers
+   that are not in the table: at most 18 bytes per k-mer.
 3. **Second pass**: every counted contig is read again, unmasked, and each of
    its k-mers that is in the table is counted (relaxed atomic additions, which
    commute, so the counts do not depend on `--threads` or `--chunk-size`).
+   K-mers are looked up in blocks, first the bitmap for the whole block, then
+   the table for those left, so that the memory accesses overlap.
 4. The medians are filled in and everything is written.
 
 Standard input cannot be read twice, so it is a usage error, as in §8.3. The
