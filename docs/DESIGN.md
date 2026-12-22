@@ -148,7 +148,13 @@ pub struct Feature {
     pub stats: Option<IslandStats>,         // every feature when the sequence is known (not with --chrom-sizes)
     pub score: Option<f64>,                 // algorithm score (UCSC segment score, -log10 p, mean posterior)
     pub p_value: Option<f64>,               // CpGcluster
+    pub measures: IslandMeasures,           // islands, with --measures (M10)
     pub algorithm: &'static str,
+}
+
+pub struct IslandMeasures {                 // ALGORITHMS §8; default: no values
+    pub kmer_copies: Option<f64>,           // median genome-wide k-mer copy number
+    pub flank_contrast: Option<f64>,        // log2 CpG density, island / 2 kb flanks
 }
 ```
 
@@ -292,6 +298,18 @@ Every feature (islands, shores, shelves, open sea, clusters) gets
 `annotate --genome`). With `annotate --chrom-sizes` there is no sequence and the
 statistics columns are `.`.
 
+### 7.5 Island measures (M10; decisions 2026-12-22)
+`--measures kmer,flank` adds up to two columns to the reported islands; the
+definitions are in ALGORITHMS §8. Off by default, and output without the option
+is unchanged. The measures never change which islands are reported, and there is
+no filter option: copy numbers are known only after the second pass (§8.6), so
+a filter would have to run before flanks and clusters are made. Filtering the
+TSV column and passing the result to `annotate` does the same.
+
+- `flank` (`flank_contrast`) is computed with the island statistics, from the
+  resident contig.
+- `kmer` (`kmer_copies`) needs the whole input: §8.6.
+
 ---
 
 ## 8. Parallel execution model
@@ -403,6 +421,30 @@ default chunk size and have no option (performance only).
 - Tests run every end-to-end fixture with `--threads 1` and `--threads 8` and
   compare bytes.
 
+### 8.6 K-mer pass (`--measures kmer`; M10)
+The counts cover the whole input, so the input is read twice and the features
+are held until the end:
+
+1. **First pass**: as §8.1/§8.2, but the collector keeps each contig's
+   features (IDs already assigned) and the bases of its islands instead of
+   writing them. Reading does not stop when every `--contigs` name was seen,
+   because `k` depends on the length of everything counted.
+2. **Table**: the distinct canonical k-mers of the islands, as a sorted array
+   of mixed (bijectively hashed) 64-bit codes with a bucket index over their
+   top bits, one 32-bit counter each, and a bitmap that rejects most k-mers
+   that are not in the table: at most 18 bytes per k-mer.
+3. **Second pass**: every counted contig is read again, unmasked, and each of
+   its k-mers that is in the table is counted (relaxed atomic additions, which
+   commute, so the counts do not depend on `--threads` or `--chunk-size`).
+   K-mers are looked up in blocks, first the bitmap for the whole block, then
+   the table for those left, so that the memory accesses overlap.
+4. The medians are filled in and everything is written.
+
+Standard input cannot be read twice, so it is a usage error, as in §8.3. The
+header is written at the start, but features only after the second pass: after
+an error there are none. With `--mask soft` the first pass keeps an unmasked
+copy of each contig in flight.
+
 ---
 
 ## 9. Input formats
@@ -488,7 +530,8 @@ BED6: `chrom start end name score strand`
   scaled statistic would be an arbitrary display scale; the real values are in
   `--bed-extra`, `tsv`, `gff3` and `json`.
 - `strand` = `.`
-- `--bed-extra` appends: `kind side parents length cpg gc_fraction obs_exp p_value`.
+- `--bed-extra` appends: `kind side parents length cpg gc_fraction obs_exp p_value`,
+  then the requested measures (§10.3).
 
 ### 10.2 `ucsc` (drop-in `cpgIslandExt` layout, islands only)
 Tab-separated, no header, columns in this exact order:
@@ -532,6 +575,12 @@ Empty fields are `.`. Floats: 4 decimals (a whole-number `score`, e.g. the
 3 decimals (`3.250e-7`). `members` is filled for clusters only. An optional
 provenance line `## <provenance>` precedes the header (§10.8).
 
+With `--measures` (§7.5), the requested columns follow `algorithm`, always in
+the order `kmer_copies flank_contrast`: `kmer_copies` in its shortest form (`2`,
+`22886.5`), `flank_contrast` with 4 decimals; `.` for features other than
+islands and for islands without a value. `bed` without `--bed-extra` and `ucsc`
+have a fixed layout, so `--measures` is a usage error there.
+
 ### 10.4 `gff3`
 `##gff-version 3`, 1-based closed coords, source `cpgisle`.
 - Island type `CpG_island` (Sequence Ontology SO:0000307).
@@ -539,12 +588,13 @@ provenance line `## <provenance>` precedes the header (§10.8).
   `CpG_island_cluster` with attribute `Note` explaining they are not SO terms
   (decided 2026-12-08: readable in genome browsers; strict SO validators flag
   them).
-- Attributes: `ID=…;Parent=…;side=…;members=…;cpg=…;gc=…;obs_exp=…;p_value=…;Note=…`
+- Attributes: `ID=…;Parent=…;side=…;members=…;cpg=…;gc=…;obs_exp=…;p_value=…;kmer_copies=…;flank_contrast=…;Note=…`
   (`Parent` = the parent islands, as the TSV `parents` column; `members` for
-  clusters; statistics only when the sequence is known). Column 6 is the
-  detector score or `.`. A `# <provenance>` comment follows the version line.
-  Seqids outside `[a-zA-Z0-9.:^*$@!+_?-|]` are percent-encoded. With
-  `--prefix`, `Parent` may refer to IDs in the islands file.
+  clusters; statistics only when the sequence is known; measures only when
+  requested and defined). Column 6 is the detector score or `.`. A
+  `# <provenance>` comment follows the version line. Seqids outside
+  `[a-zA-Z0-9.:^*$@!+_?-|]` are percent-encoded. With `--prefix`, `Parent` may
+  refer to IDs in the islands file.
 
 ### 10.5 `json` / `ndjson`
 `ndjson`: one object per feature (streaming-friendly), nothing else (no
@@ -623,7 +673,7 @@ values (no ACGT bases, fewer than two CpGs) are `.`.
 cpgisle detect <ALGORITHM> [OPTIONS] <INPUT>...   # find islands (+ optional annotation)
 cpgisle annotate [OPTIONS] --islands <BED> (--genome <SEQ> | --chrom-sizes <FILE>)
                                          # flanks/merge/cluster for existing islands
-                 Statistics/Sequence/Annotation/Output options as `detect`
+                 Statistics/Sequence/Annotation/Measures/Output options as `detect`
                  (no --merge-refilter); -t <N>
 cpgisle stats    [OPTIONS] <INPUT>...    # per-contig composition table (§10.9)
                  Statistics/Sequence options as `detect`; -o <PATH|->, --no-header, -t <N>
@@ -688,6 +738,9 @@ Annotation
       --open-sea
       --merge-gap <BP>  --merge-refilter
       --cluster-gap <BP>  --cluster-min-members <K> [2]
+Measures              (detect, annotate --genome; §7.5)
+      --measures <kmer,flank>        extra island columns        [default: none]
+      --kmer-exclude-regex <RE>      sequences left out of the k-mer counts
 Output
   -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
   -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line

@@ -19,11 +19,15 @@ use cpgisle::config::{
     AlgorithmParams, AnnotateConfig, OutputConfig, OutputTarget, Reference, RunConfig, TrackOutput,
     UsageError,
 };
+use cpgisle::held::{Held, HeldContig, kmer_message};
 pub use cpgisle::report::Level;
 use cpgisle::report::{Summary, check_bounds, check_overlaps, name_list};
 use cpgisle::select::{Admission, AdmissionReport, Selection};
 use cpgisle_core::detect::RawIsland;
-use cpgisle_core::pipeline::{ContigResult, Target, annotate_contig, process_contig};
+use cpgisle_core::measures::IslandBases;
+use cpgisle_core::pipeline::{
+    ContigResult, PipelineOptions, Target, annotate_contig, process_contig,
+};
 use cpgisle_core::profile::{Metric, ProfileParams, profile};
 use cpgisle_core::region::{Feature, FeatureLabels, IdAssigner};
 use cpgisle_core::seq::MaskPolicy;
@@ -36,6 +40,7 @@ use cpgisle_io::output::track::render_track;
 use cpgisle_io::output::{
     BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
 };
+use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::files::FileSet;
@@ -200,6 +205,27 @@ struct Reading<'a> {
     format: InputFormat,
     mask: MaskPolicy,
     chunk_size: u64,
+    /// Pass on the bases as read if soft-masked bases become N.
+    keep_original: bool,
+}
+
+/// A normalized contig and, on request, its bases before soft-masking.
+struct Loaded {
+    contig: Contig,
+    original: Option<Vec<u8>>,
+}
+
+impl Reading<'_> {
+    /// Normalize a contig.
+    fn load(&self, raw: RawContig) -> Loaded {
+        let RawContig { name, mut seq } = raw;
+        let original = self.keep_original.then(|| seq.clone());
+        let report = normalize_chunked(&mut seq, self.mask, self.chunk_size);
+        Loaded {
+            contig: Contig { name, seq, report },
+            original,
+        }
+    }
 }
 
 impl Ctx<'_> {
@@ -288,14 +314,15 @@ impl Ctx<'_> {
     /// normalized (the binary's sequential reader and its collector's
     /// handling of the reader events). With `report`, end-of-input messages
     /// are logged and `required` contigs (of an island BED) must be present.
+    /// Returns the total length of the sequences whose k-mers will be counted.
     fn read_contigs(
         &mut self,
         r: &Reading,
         sel: &Selection,
         required: &[String],
         report: bool,
-        f: &mut dyn FnMut(&mut Self, u32, Contig) -> anyhow::Result<()>,
-    ) -> anyhow::Result<()> {
+        f: &mut dyn FnMut(&mut Self, u32, Loaded) -> anyhow::Result<()>,
+    ) -> anyhow::Result<u64> {
         let mut sources = Vec::with_capacity(r.inputs.len());
         for p in r.inputs {
             let src = self.source(p)?;
@@ -316,9 +343,7 @@ impl Ctx<'_> {
                         in_file += 1;
                         let len = raw.seq.len() as u64;
                         if let Some(idx) = adm.admit(&raw.name, len, &input)? {
-                            let RawContig { name, mut seq } = raw;
-                            let report = normalize_chunked(&mut seq, r.mask, r.chunk_size);
-                            f(self, idx, Contig { name, seq, report })?;
+                            f(self, idx, r.load(raw))?;
                             if adm.all_found() {
                                 break 'inputs;
                             }
@@ -329,10 +354,17 @@ impl Ctx<'_> {
                     for (i, info) in ra.contigs().iter().enumerate() {
                         in_file += 1;
                         if let Some(idx) = adm.admit(&info.name, info.len, &input)? {
-                            let contig = ra
-                                .read_normalized(i, r.mask, r.chunk_size)
-                                .with_context(|| format!("reading {input}"))?;
-                            f(self, idx, contig)?;
+                            let loaded = if r.keep_original {
+                                ra.read(i).map(|raw| r.load(raw))
+                            } else {
+                                ra.read_normalized(i, r.mask, r.chunk_size)
+                                    .map(|contig| Loaded {
+                                        contig,
+                                        original: None,
+                                    })
+                            }
+                            .with_context(|| format!("reading {input}"))?;
+                            f(self, idx, loaded)?;
                             if adm.all_found() {
                                 break 'inputs;
                             }
@@ -348,6 +380,7 @@ impl Ctx<'_> {
             skipped,
             missing,
             absent,
+            counted_len,
         } = adm.done(required);
         if report {
             if !absent.is_empty() {
@@ -363,7 +396,7 @@ impl Ctx<'_> {
                 ));
             }
         }
-        Ok(())
+        Ok(counted_len)
     }
 
     /// Resolve the contig selection, reading `--contigs-file` from the page.
@@ -391,6 +424,8 @@ struct Collector {
     ids: IdAssigner,
     sum: Summary,
     formula: ObsExpFormula,
+    /// Features waiting for the k-mer counts (`--measures kmer`).
+    held: Option<Held>,
 }
 
 impl Collector {
@@ -398,7 +433,7 @@ impl Collector {
         ctx: &mut Ctx,
         output: &OutputConfig,
         track: Option<&TrackOutput>,
-        formula: ObsExpFormula,
+        opts: &PipelineOptions,
     ) -> anyhow::Result<Self> {
         let mut writer = ctx.open_writer(output);
         writer.begin().context("writing output")?;
@@ -421,7 +456,8 @@ impl Collector {
             track,
             ids: IdAssigner::new(),
             sum: Summary::default(),
-            formula,
+            formula: opts.formula,
+            held: opts.measures.kmer_copies.then(Held::default),
         })
     }
 
@@ -429,9 +465,10 @@ impl Collector {
     fn contig(
         &mut self,
         ctx: &mut Ctx,
-        contig: &Contig,
+        loaded: &Loaded,
         mut result: ContigResult,
     ) -> anyhow::Result<()> {
+        let contig = &loaded.contig;
         let (name, len) = (&contig.name, contig.seq.len() as u64);
         if len == 0 {
             ctx.warn(format!("contig {name} is empty"));
@@ -439,9 +476,11 @@ impl Collector {
             ctx.warn(format!("contig {name} consists only of N"));
         }
         let labels = self.ids.assign(&result.features);
-        self.writer
-            .write_contig(name, &result.features, &labels)
-            .context("writing output")?;
+        if self.held.is_none() {
+            self.writer
+                .write_contig(name, &result.features, &labels)
+                .context("writing output")?;
+        }
         if let Some((out, decimals)) = &mut self.track {
             let mut text = Vec::new();
             if let Some(t) = result.track.take() {
@@ -459,10 +498,49 @@ impl Collector {
             &result.features,
             &labels,
         );
+        if let Some(held) = &mut self.held {
+            let seq = loaded.original.as_ref().unwrap_or(&contig.seq);
+            held.push(HeldContig {
+                name: name.clone(),
+                bases: IslandBases::new(seq, &result.features),
+                features: result.features,
+                labels,
+            });
+        }
         Ok(())
     }
 
-    fn finish(mut self, ctx: &mut Ctx) -> anyhow::Result<()> {
+    /// Count the k-mers of the held islands, if any, in everything `reading`
+    /// reads except names matching `exclude` (the binary's
+    /// `write_with_copies`); then finish the outputs.
+    fn finish(
+        mut self,
+        ctx: &mut Ctx,
+        reading: &Reading,
+        exclude: Option<&Regex>,
+        counted_len: u64,
+    ) -> anyhow::Result<()> {
+        if let Some(mut held) = self.held.take() {
+            held.counted_len = counted_len;
+            let table = held.table()?;
+            let reading = Reading {
+                mask: MaskPolicy::Ignore,
+                keep_original: false,
+                ..*reading
+            };
+            let mut counted = 0u64;
+            let selection = Selection::counted(exclude);
+            ctx.read_contigs(&reading, &selection, &[], false, &mut |ctx, _, loaded| {
+                let contig = loaded.contig;
+                (ctx.progress)(&format!("counting k-mers: {}", contig.name));
+                counted += table.count(&contig.seq, reading.chunk_size);
+                Ok(())
+            })
+            .context("counting k-mers")?;
+            ctx.info(kmer_message(&table, counted));
+            held.fill(&table);
+            held.write(self.writer.as_mut())?;
+        }
         self.writer.finish().context("writing output")?;
         if let Some((mut t, _)) = self.track {
             t.flush().context("writing the track")?;
@@ -484,17 +562,23 @@ fn detect(cfg: &RunConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
         params.model = parse_params(&text, &path.display().to_string())?;
     }
     let mut detector = algorithm.detector()?;
-    let selection = ctx.selection(&cfg.selection)?;
+    let kmer = cfg.pipeline.measures.kmer_copies;
+    let mut selection = ctx.selection(&cfg.selection)?;
+    if kmer {
+        selection = selection.measuring_counted(cfg.kmer_exclude.as_ref());
+    }
     let reading = Reading {
         inputs: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.pipeline.chunk_size,
+        keep_original: kmer && cfg.mask == MaskPolicy::SoftToN,
     };
     if detector.needs_genome_stats() {
         let mut stats = GenomeStats::default();
         let chunk_size = cfg.pipeline.chunk_size;
-        ctx.read_contigs(&reading, &selection, &[], false, &mut |ctx, _, contig| {
+        ctx.read_contigs(&reading, &selection, &[], false, &mut |ctx, _, loaded| {
+            let contig = loaded.contig;
             (ctx.progress)(&format!("genome statistics: {}", contig.name));
             stats.push(ContigStats::compute_chunked(
                 &contig.name,
@@ -512,17 +596,18 @@ fn detect(cfg: &RunConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
         ));
         detector.prepare(&stats)?;
     }
-    let mut out = Collector::open(ctx, &cfg.output, cfg.track.as_ref(), cfg.pipeline.formula)?;
+    let mut out = Collector::open(ctx, &cfg.output, cfg.track.as_ref(), &cfg.pipeline)?;
     let opts = cfg.pipeline;
-    ctx.read_contigs(&reading, &selection, &[], true, &mut |ctx, idx, contig| {
+    let len = ctx.read_contigs(&reading, &selection, &[], true, &mut |ctx, idx, loaded| {
+        let contig = &loaded.contig;
         (ctx.progress)(&format!("{}: {} bp", contig.name, contig.seq.len()));
         let view = ContigView::whole(&contig.name, &contig.seq);
         let result = process_contig(&view, idx, detector.as_ref(), &opts)
             .map_err(|e| anyhow!(e))
             .with_context(|| format!("processing contig {}", contig.name))?;
-        out.contig(ctx, &contig, result)
+        out.contig(ctx, &loaded, result)
     })?;
-    out.finish(ctx)
+    out.finish(ctx, &reading, cfg.kmer_exclude.as_ref(), len)
 }
 
 /// `annotate` (the binary's `run::annotate`).
@@ -555,7 +640,11 @@ fn annotate(cfg: &AnnotateConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
             (name.clone(), raw)
         })
         .collect();
-    let selection = ctx.selection(&cfg.selection)?;
+    let kmer = cfg.pipeline.measures.kmer_copies;
+    let mut selection = ctx.selection(&cfg.selection)?;
+    if kmer {
+        selection = selection.measuring_counted(cfg.kmer_exclude.as_ref());
+    }
     match &cfg.reference {
         Reference::Genome { path, format, mask } => {
             let inputs = [path.clone()];
@@ -564,15 +653,17 @@ fn annotate(cfg: &AnnotateConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
                 format: *format,
                 mask: *mask,
                 chunk_size: cfg.pipeline.chunk_size,
+                keep_original: kmer && *mask == MaskPolicy::SoftToN,
             };
-            let mut out = Collector::open(ctx, &cfg.output, None, cfg.pipeline.formula)?;
+            let mut out = Collector::open(ctx, &cfg.output, None, &cfg.pipeline)?;
             let opts = cfg.pipeline;
-            ctx.read_contigs(
+            let len = ctx.read_contigs(
                 &reading,
                 &selection,
                 &bed.order,
                 true,
-                &mut |ctx, idx, contig| {
+                &mut |ctx, idx, loaded| {
+                    let contig = &loaded.contig;
                     (ctx.progress)(&format!("{}: {} bp", contig.name, contig.seq.len()));
                     let isl = islands.get(&contig.name).map_or(&[][..], Vec::as_slice);
                     let len = contig.seq.len() as u64;
@@ -590,10 +681,10 @@ fn annotate(cfg: &AnnotateConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
                             }
                         })
                         .with_context(|| format!("processing contig {}", contig.name))?;
-                    out.contig(ctx, &contig, result)
+                    out.contig(ctx, &loaded, result)
                 },
             )?;
-            out.finish(ctx)
+            out.finish(ctx, &reading, cfg.kmer_exclude.as_ref(), len)
         }
         Reference::ChromSizes(path) => annotate_sizes(cfg, path, &bed, &islands, &selection, ctx),
     }

@@ -57,6 +57,7 @@ scripts/validate_flanks.sh                   # M4: annotate flanks vs the bedtoo
 scripts/validate_formats.sh                  # M5: FASTA/bgzip/2bit identical, tabix, profile vs Python (hg38)
 scripts/validate_chunking.sh                 # M6: identical output for every --chunk-size, scaling (hg38)
 scripts/validate_hmm.sh                      # M7: planted-island simulations, HMM on hg38, track → bigWig
+scripts/validate_measures.sh [ALGORITHM...]   # M10: --measures vs our Python prototype (cpgisle-analyses), hg38
 scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BED; score_islands.py scores calls
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 scripts/build_web.sh                         # M9: web app (wasm32 + wasm-bindgen CLI, pinned version) → target/web
@@ -68,7 +69,8 @@ EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, 
 ## Architecture (short)
 - `crates/cpgisle-core`: pure logic on `&[u8]`: sequence normalization, stats,
   `Detector` trait + algorithms (`ucsc`, `ggf`/`takai-jones` window, `cpgcluster`, `hmm`),
-  annotation (flanks, merge, cluster), per-contig pipeline, chunking
+  annotation (flanks, merge, cluster), island measures (`measures`: k-mer
+  copy number, flank contrast), per-contig pipeline, chunking
   (exact per-detector reconciliation, `rayon` on the caller's pool).
   **No file I/O, no clap.**
 - `crates/cpgisle-io`: format sniffing, readers (FASTA/gz/…, indexed FASTA,
@@ -76,7 +78,7 @@ EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, 
   parameter files (TOML).
 - `crates/cpgisle`: binary: CLI, config validation, threaded runner
   (reader → bounded channel → rayon workers → ordered collector). Its
-  library target (`cli`, `config`, `select`, `report`) is shared with the web
+  library target (`cli`, `config`, `select`, `held`, `report`) is shared with the web
   version.
 - `crates/cpgisle-web`: the browser version (DESIGN §16): same command line,
   sequential runner, wasm bindings, page in `www/`. Its output must stay

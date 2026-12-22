@@ -36,6 +36,8 @@ pub struct Inputs<'a> {
     /// Bases per piece when a contig is read or normalized in parallel
     /// (`--chunk-size`, DESIGN §8.4; 0 = whole contigs).
     pub chunk_size: u64,
+    /// Let [`Work::contig_with_original`] give the bases before soft-masking.
+    pub keep_original: bool,
 }
 
 /// A contig handed to a worker.
@@ -75,6 +77,21 @@ impl Work {
             Loaded::Normalized(c) => c,
         }
     }
+
+    /// The normalized contig and, if `keep` and normalizing it turns
+    /// soft-masked bases into N, its bases as read (needs
+    /// [`Inputs::keep_original`]).
+    pub fn contig_with_original(self, keep: bool) -> (Contig, Option<Vec<u8>>) {
+        let original = match &self.seq {
+            Loaded::Raw {
+                raw,
+                mask: MaskPolicy::SoftToN,
+                ..
+            } if keep => Some(raw.seq.clone()),
+            _ => None,
+        };
+        (self.contig(), original)
+    }
 }
 
 /// A message to the collector, handled in sequence order.
@@ -85,11 +102,13 @@ pub enum Event<T> {
     EmptyInput(String),
     /// Reading finished; contigs skipped by the selection, requested names
     /// that were never seen, and required contigs (those of an island BED)
-    /// missing from the inputs.
+    /// missing from the inputs; total length of the sequences whose k-mers
+    /// will be counted.
     ReaderDone {
         skipped: u64,
         missing: Vec<String>,
         absent: Vec<String>,
+        counted_len: u64,
     },
     /// Reading or processing failed; earlier output is still written.
     Failed(anyhow::Error),
@@ -116,11 +135,13 @@ fn reader_done<T>(adm: Admission, required: &[String]) -> Event<T> {
         skipped,
         missing,
         absent,
+        counted_len,
     } = adm.done(required);
     Event::ReaderDone {
         skipped,
         missing,
         absent,
+        counted_len,
     }
 }
 
@@ -247,14 +268,23 @@ fn produce_indexed<T: Send>(
             }
             let p = &plan[k];
             let r = &sources[p.source];
-            let event = r
-                .read_normalized(p.index, src.mask, src.chunk_size)
+            let loaded = if src.keep_original {
+                r.read(p.index).map(|raw| Loaded::Raw {
+                    raw,
+                    mask: src.mask,
+                    chunk_size: src.chunk_size,
+                })
+            } else {
+                r.read_normalized(p.index, src.mask, src.chunk_size)
+                    .map(Loaded::Normalized)
+            };
+            let event = loaded
                 .with_context(|| format!("reading {}", r.input()))
-                .and_then(|contig| {
+                .and_then(|seq| {
                     process(Work {
                         seq_no: p.seq_no,
                         contig_idx: p.contig_idx,
-                        seq: Loaded::Normalized(contig),
+                        seq,
                     })
                 })
                 .map_or_else(Event::Failed, Event::Contig);

@@ -9,14 +9,15 @@
 //!
 //! Attributes: `ID`, `Parent` (the parent islands, as in the TSV `parents`
 //! column), `side`, `members` (clusters), `cpg`, `gc`, `obs_exp` (when the
-//! sequence is known) and `p_value`.
+//! sequence is known), `p_value`, and the requested measures `kmer_copies` and
+//! `flank_contrast` where they have a value.
 
 use std::fmt::{self, Display};
 use std::io::{self, BufWriter, Write};
 
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels};
 
-use super::fmt::{F4, PValue, Parents, Score};
+use super::fmt::{F4, FLANK_CONTRAST, KMER_COPIES, PValue, Parents, Score};
 use super::{FeatureWriter, WriterOptions};
 
 /// GFF3 writer.
@@ -110,6 +111,13 @@ impl<W: Write> FeatureWriter for Gff3Writer<W> {
             if f.p_value.is_some() {
                 write!(self.out, ";p_value={}", PValue(f.p_value))?;
             }
+            let (m, set) = (&f.measures, self.opts.measures);
+            if let Some(x) = m.kmer_copies.filter(|_| set.kmer_copies) {
+                write!(self.out, ";{KMER_COPIES}={x}")?;
+            }
+            if let Some(x) = m.flank_contrast.filter(|_| set.flank_contrast) {
+                write!(self.out, ";{FLANK_CONTRAST}={}", F4(Some(x)))?;
+            }
             if f.kind != FeatureKind::Island {
                 write!(self.out, ";Note={ty} is not a Sequence Ontology term")?;
             }
@@ -125,7 +133,7 @@ impl<W: Write> FeatureWriter for Gff3Writer<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testdata::render;
+    use super::super::testdata::{BOTH, render};
     use super::super::{OutputFormat, WriterOptions};
     use super::SeqId;
 
@@ -135,6 +143,17 @@ mod tests {
             OutputFormat::Gff3,
             WriterOptions {
                 provenance: Some("cpgisle TEST detect ucsc".into()),
+                ..WriterOptions::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn gff3_with_measures() {
+        insta::assert_snapshot!(render(
+            OutputFormat::Gff3,
+            WriterOptions {
+                measures: BOTH,
                 ..WriterOptions::default()
             }
         ));

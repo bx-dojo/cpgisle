@@ -212,3 +212,32 @@ algorithm, format and annotation option gives the CLI's bytes; chr21 runs
 in Chrome as FASTA, gzip and 2bit in about 1 s (`ucsc`), the whole of
 hg38 (2bit) in 72 s, all identical to the CLI (BENCHMARKS M9).
 Released in **0.3.0** (`release/0.3.0`); the site and app deploy from `main`.
+
+---
+
+## M10: Island quality measures
+Decisions 2026-12-22 (from the cpgisle-analyses report
+`reports/island-measures.md`, commit e3231df): two measures, both on request
+(`--measures kmer,flank`); k-mer counts over everything in the input, with
+`--kmer-exclude-regex` to leave sequences out; columns `kmer_copies` and
+`flank_contrast` after `algorithm`, in every format but plain `bed` and `ucsc`;
+no filter option; no default filter. Not implemented: entropy, DUST, CpG
+spacing, CpG_MI, and a shuffled-genome null model. Spec: ALGORITHMS §8, DESIGN
+§7.5, §8.6, §10.3, §11.
+
+- [x] Core: `measures` module (flank contrast; canonical k-mers, table, counting, medians), unit tests by hand and property tests against brute force
+- [x] Writers: TSV, `--bed-extra`, GFF3, JSON/NDJSON; snapshots
+- [x] CLI: `--measures`, `--kmer-exclude-regex`, validation, two-pass runner; output identical for any `--threads` and `--chunk-size`, and without the option identical to 0.3.2
+- [x] Web version: same output as the CLI
+- [x] `scripts/validate_measures.sh`: hg38 against the prototype, every primary-chromosome island
+- [x] Time and peak memory on hg38 (`docs/BENCHMARKS.md`)
+- [x] Docs: USAGE, website, CHANGELOG
+
+**Acceptance:** `kmer_copies` equal and `flank_contrast` equal to the printed
+precision of the prototype for every hg38 `ucsc` island on the primary
+chromosomes; default output unchanged; documentation and benchmarks committed.
+**Met 2026-12-23** (before review): both measures equal the prototype's for all
+718 635 primary-chromosome islands of the five detectors
+(`docs/validation/measures_m10.md`); hg38 `ucsc` at 16 threads takes 14 s with
+the k-mer copy number and 1.5 s without (BENCHMARKS M10). To be released in the
+next version, then checked against the prototype by cpgisle-analyses.

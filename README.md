@@ -27,6 +27,9 @@ writes the common genomics formats.
   16 threads, or 15 s on one thread.
 - **Deterministic**: output is byte-identical for any thread count and chunk
   size.
+- **Quality measures** for any detector's islands, without a repeat
+  annotation: how often an island's sequence recurs in the genome, and its CpG
+  density against its flanks (`--measures`).
 - **Formats**: FASTA (plain, gzip, bgzip, bzip2, xz, zstd, stdin), indexed
   FASTA (`.fai`, `.gzi`), 2bit. Output as BED, UCSC table, TSV, GFF3,
   JSON/NDJSON or bedGraph, optionally bgzip-compressed for tabix.

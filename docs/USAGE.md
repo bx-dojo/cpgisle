@@ -12,6 +12,7 @@ algorithm definitions are in [ALGORITHMS.md](ALGORITHMS.md).
 - [Input](#input)
 - [Detecting islands](#detecting-islands)
 - [Shores, shelves, open sea, merging, clusters](#shores-shelves-open-sea-merging-clusters)
+- [Quality measures](#quality-measures)
 - [Output formats](#output-formats)
 - [The HMM: decoding, tracks, parameters](#the-hmm-decoding-tracks-parameters)
 - [Composition: `stats` and `profile`](#composition-stats-and-profile)
@@ -211,6 +212,66 @@ cpgisle annotate --islands cpgIslandExt.bed --chrom-sizes hg38.fa.fai \
     --shores --shelves --prefix hg38_cgi
 ```
 
+## Quality measures
+
+A detector reports every stretch that meets its criteria, repeats included.
+`--measures` adds columns that help to tell them apart, for `detect` and for
+`annotate --genome` (so also for islands from another tool). They never change
+which islands are reported.
+
+| `--measures` | column | meaning |
+|---|---|---|
+| `kmer` | `kmer_copies` | how often the island's sequence occurs in the input: the median, over its k-mers, of the number of times the k-mer occurs on either strand. About 1–2 for unique sequence, high for repeats |
+| `flank` | `flank_contrast` | log2 of the island's CpG density over that of the 2,000 bp on each side; above 0 means the island is richer in CpG than its surroundings |
+
+```bash
+cpgisle detect ucsc --measures kmer,flank -f tsv -o islands.tsv \
+    --kmer-exclude-regex '_(alt|fix|hap\d*)$' hg38.fa
+```
+
+The columns come last in `tsv`, `json`, `ndjson` and `bed --bed-extra`, and as
+attributes in `gff3`. Plain `bed` and `ucsc` have no room for them. The value is
+`.` for shores, shelves, open sea and clusters, and for islands where the
+measure is undefined (no k-mer without N; no CpG; fewer than 500 bases in the
+flanks).
+
+**`kmer`** needs no repeat annotation, so it also works for genomes without
+soft-masking.
+
+- Give it the whole assembly. The counts cover everything in the input, also
+  when `--contigs` or `--exclude-regex` limit where islands are called. On a
+  single chromosome, repeats look rarer than they are.
+- Alternative haplotypes and fix patches repeat primary sequence. In UCSC's
+  hg38 they inflate the values unless `--kmer-exclude-regex` leaves them out,
+  as above.
+- The k-mer length follows from the size of the input (16 for mammals and
+  zebrafish; `-v` prints it), and soft-masking is ignored, also with
+  `--mask soft`.
+- The input is read twice, so it cannot be standard input, and the features
+  are written at the end.
+
+**Using the values.** In human, mouse and zebrafish, islands with a low copy
+number overlap experimentally non-methylated regions far more often. For
+`ucsc`, keeping those with `kmer_copies` ≤ 5 raised the overlapping share from
+0.41 to 0.73 in hg38 and from 0.16 to 0.46 in zebrafish (danRer7), and kept 94%
+and 83% of the overlapping islands. A cut-off of 1 is too strict: it drops more
+than half of them in human. Those experiments cover a limited set of tissues, so
+an island outside their regions is not necessarily a false one. There is no
+filter option; filter the table, and pass the result to `annotate` for shores
+and clusters (islands without a value are dropped here):
+
+```bash
+awk -F'\t' '!/^#/ && $20 != "." && $20 <= 5 { print $1 "\t" $2 "\t" $3 }' \
+    islands.tsv > low_copy.bed
+cpgisle annotate --islands low_copy.bed --genome hg38.fa --shores -f tsv
+```
+
+`flank_contrast` is for looking at, not for filtering: in human and mouse the
+non-methylated islands have the lower contrast for most detectors, in zebrafish
+the higher.
+
+Definitions and evaluation: [ALGORITHMS.md](ALGORITHMS.md) §8.
+
 ## Output formats
 
 `-f/--format` selects the format and `-o/--output` the file (default: standard
@@ -233,7 +294,7 @@ planted	1200	1794	cgi_000001	0	.
 ```
 
 `--bed-extra` appends `kind side parents length cpg gc_fraction obs_exp
-p_value`. `--track-line` writes a UCSC `track` line first.
+p_value` and the requested [measures](#quality-measures). `--track-line` writes a UCSC `track` line first.
 
 ### `ucsc`
 
@@ -264,6 +325,7 @@ planted	1200	1794	cgi_000001	island	.	.	.	594	72	205	207	0	0.6936	0.2424	1.0078	
 | `score` | `ucsc`: segment score; `cpgcluster`: −log10 p; `hmm`: Viterbi log-odds (bits) or mean posterior |
 | `p_value` | `cpgcluster` only |
 | `algorithm` | the detector (`.` in `annotate`) |
+| `kmer_copies`, `flank_contrast` | only with `--measures`: [quality measures](#quality-measures) |
 
 Empty fields are `.`. Fractions have 4 decimals, and p-values are printed in
 scientific notation. `--no-header` leaves out the provenance line. The
@@ -276,7 +338,8 @@ the output is byte-identical however it was run.
 `CpG_island` (SO:0000307). Shores, shelves, open sea and clusters have the
 types `CpG_shore`, `CpG_shelf`, `open_sea` and `CpG_island_cluster`, with a
 `Note` saying they are not Sequence Ontology terms. Attributes: `ID`,
-`Parent`, `side`, `members`, `cpg`, `gc`, `obs_exp`, `p_value`.
+`Parent`, `side`, `members`, `cpg`, `gc`, `obs_exp`, `p_value`, and with
+`--measures` `kmer_copies` and `flank_contrast`.
 
 ### `json`, `ndjson`
 
@@ -419,6 +482,10 @@ hg38, 16 threads, `hg38.fa` with `.fai`, `--mask soft`:
 | `detect hmm` (Viterbi / posterior) | 3.0 s / 8.7 s |
 | `profile`, all metrics, TSV (8 threads) | 10.4 s |
 
+Without masking, `detect ucsc` takes 1.5 s, and 14 s with `--measures kmer`,
+which looks up every k-mer of the assembly (145 s on one thread); `--measures
+flank` adds almost nothing.
+
 More numbers, including comparisons with other tools, are in
 [BENCHMARKS.md](BENCHMARKS.md).
 
@@ -456,7 +523,8 @@ read in slices from your computer, and the results are made there.
 The output is byte-identical to the CLI's (tested in CI). The browser uses
 one thread, so large inputs take longer than with the CLI: hg38 chr21 takes
 about 1 s with `ucsc` and 4 s with `hmm`, and the whole of hg38 (2bit) about
-70 s with `ucsc` (`docs/BENCHMARKS.md`, M9). Memory is limited to 4 GB (the
+70 s with `ucsc` (`docs/BENCHMARKS.md`, M9), or about 5 min with `--measures
+kmer`. Memory is limited to 4 GB (the
 largest human chromosome works). **Load an example** loads the HOXA cluster
 of hg38 (chr7:27,090,001–27,260,000); with `--mask soft`, `ucsc` finds the
 37 islands of the UCSC track in this region.
@@ -487,6 +555,13 @@ Cite the software (Zenodo,
 - **hmm**: Durbin R, Eddy SR, Krogh A, Mitchison G (1998). *Biological
   Sequence Analysis*, ch. 3. Cambridge University Press.
   doi:[10.1017/CBO9780511790492](https://doi.org/10.1017/CBO9780511790492).
+- `--measures kmer`: the idea of finding repeats from the genome's own k-mer
+  counts. Morgulis A, Gertz EM, Schäffer AA, Agarwala R (2006). WindowMasker:
+  window-based masker for sequenced genomes. *Bioinformatics* 22:134–141.
+  doi:[10.1093/bioinformatics/bti774](https://doi.org/10.1093/bioinformatics/bti774).
+  Girgis HZ (2015). Red: an intelligent, rapid, accurate tool for detecting
+  repeats de-novo on the genomic scale. *BMC Bioinformatics* 16:227.
+  doi:[10.1186/s12859-015-0654-5](https://doi.org/10.1186/s12859-015-0654-5).
 - `--obs-exp-formula saxonov`: Saxonov S, Berg P, Brutlag DL (2006). A
   genome-wide analysis of CpG dinucleotides in the human genome distinguishes
   two distinct classes of promoters. *PNAS* 103:1412–1417.

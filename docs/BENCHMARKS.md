@@ -277,3 +277,30 @@ Reading: on one chromosome the browser is as fast as the CLI on one thread
 one thread; the browser cannot use more threads on GitHub Pages (no
 cross-origin isolation, DESIGN §16). Memory holds one contig at a time:
 chr1 with `hmm` works within the 4 GB of wasm32.
+
+## M10 (2026-12-23): island measures (`--measures`)
+
+Same machine; `hg38.fa` with `.fai` (455 contigs, all counted), `-f tsv`,
+output to `/dev/null`, files in the page cache. Median of three runs at 16
+threads, one run otherwise.
+
+| command | threads | wall time (s) | peak RSS (GiB) |
+|---|---:|---:|---:|
+| `detect ucsc` | 16 | 1.50 | 2.2 |
+| `detect ucsc --measures flank` | 16 | 1.58 | 2.2 |
+| `detect ucsc --measures kmer` | 16 | 14.09 | 2.8 |
+| `detect ggf` | 16 | 4.53 | 2.4 |
+| `detect ggf --measures kmer` | 16 | 36.69 | 3.6 |
+| `detect ucsc` | 1 | 15.38 | 0.2 |
+| `detect ucsc --measures kmer` | 1 | 144.90 | 0.6 |
+
+The flank contrast costs next to nothing. The k-mer copy number looks up each
+of the assembly's 3 billion k-mers, which is limited by memory latency: a
+bitmap in front of the table and lookups in blocks brought the `ucsc` run at 16
+threads from 36 s to 14 s. The time grows with the number of distinct island
+k-mers (20 million for `ucsc`, 67 million for `ggf`). The Python prototype took
+17 min and 11 GB on one thread, for the calls of all five detectors together.
+
+Web version: the WebAssembly build, run in Node 18 on one thread, takes 278 s
+for `detect ucsc --measures kmer,flank` on hg38 (2bit), with 1.0 GB of wasm
+memory; the output is identical to the CLI's.
