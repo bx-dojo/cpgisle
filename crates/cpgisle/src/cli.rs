@@ -294,6 +294,10 @@ pub struct AnnotateArgs {
     #[command(flatten)]
     pub annotation: AnnotationOpts,
 
+    /// Island quality measures.
+    #[command(flatten)]
+    pub measures: MeasureOpts,
+
     /// Output format and destination.
     #[command(flatten)]
     pub output: OutputOpts,
@@ -786,6 +790,10 @@ pub struct CommonArgs {
     #[command(flatten)]
     pub annotation: AnnotationOpts,
 
+    /// Island quality measures.
+    #[command(flatten)]
+    pub measures: MeasureOpts,
+
     /// Output format and destination.
     #[command(flatten)]
     pub output: OutputOpts,
@@ -893,6 +901,33 @@ pub struct AnnotationOpts {
         requires = "cluster_gap"
     )]
     pub cluster_min_members: u32,
+}
+
+/// Island quality measures.
+#[derive(Debug, Args)]
+#[command(next_help_heading = "Measures")]
+pub struct MeasureOpts {
+    /// Add quality measures as extra columns, comma-separated; needs -f tsv,
+    /// gff3, json or ndjson, or --bed-extra.
+    #[arg(long, value_name = "LIST", value_enum, value_delimiter = ',')]
+    pub measures: Vec<Measure>,
+
+    /// Leave sequences whose name matches this regular expression out of the
+    /// k-mer counts, e.g. alternative haplotypes. Everything else in the input
+    /// is counted, whatever the contig selection.
+    #[arg(hide_short_help = true, long, value_name = "RE")]
+    pub kmer_exclude_regex: Option<String>,
+}
+
+/// An island quality measure (`--measures`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Measure {
+    /// `kmer_copies`: median number of times the island's k-mers occur in the
+    /// whole input; high in repeats. Reads the input twice.
+    Kmer,
+    /// `flank_contrast`: log2 of the island's CpG density over that of the
+    /// 2,000 bp on each side.
+    Flank,
 }
 
 /// Output format and destination.

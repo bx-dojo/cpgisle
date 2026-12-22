@@ -4,16 +4,17 @@
 //! `#chrom start end id kind side parents members length cpg c g n gc_fraction
 //! cpg_fraction obs_exp score p_value algorithm`. Empty fields are `.`, floats
 //! have 4 decimals (a whole-number `score` has none), p-values are in
-//! scientific notation.
+//! scientific notation. Requested measures follow: `kmer_copies
+//! flank_contrast`.
 
 use std::io::{self, BufWriter, Write};
 
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels, Side};
 
-use super::fmt::{F4, Opt, PValue, Parents, Score};
+use super::fmt::{F4, MeasureFields, Opt, PValue, Parents, Score, measure_columns};
 use super::{FeatureWriter, WriterOptions};
 
-/// TSV column names, in order.
+/// TSV column names, in order (without the measures).
 pub const COLUMNS: [&str; 19] = [
     "chrom",
     "start",
@@ -57,7 +58,11 @@ impl<W: Write> FeatureWriter for TsvWriter<W> {
         if let Some(p) = &self.opts.provenance {
             writeln!(self.out, "## {p}")?;
         }
-        writeln!(self.out, "#{}", COLUMNS.join("\t"))
+        write!(self.out, "#{}", COLUMNS.join("\t"))?;
+        for name in measure_columns(self.opts.measures) {
+            write!(self.out, "\t{name}")?;
+        }
+        writeln!(self.out)
     }
 
     fn write_contig(
@@ -70,7 +75,7 @@ impl<W: Write> FeatureWriter for TsvWriter<W> {
             let st = f.stats.as_ref();
             writeln!(
                 self.out,
-                "{chrom}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                "{chrom}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}",
                 f.start,
                 f.end,
                 l.id,
@@ -89,6 +94,7 @@ impl<W: Write> FeatureWriter for TsvWriter<W> {
                 Score(f.score),
                 PValue(f.p_value),
                 f.algorithm,
+                MeasureFields(f, self.opts.measures),
             )?;
         }
         Ok(())
@@ -101,7 +107,7 @@ impl<W: Write> FeatureWriter for TsvWriter<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testdata::render;
+    use super::super::testdata::{BOTH, render};
     use super::super::{OutputFormat, WriterOptions};
 
     #[test]
@@ -110,6 +116,17 @@ mod tests {
             OutputFormat::Tsv,
             WriterOptions {
                 provenance: Some("cpgisle TEST detect algorithm=ucsc".into()),
+                ..WriterOptions::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn tsv_with_measures() {
+        insta::assert_snapshot!(render(
+            OutputFormat::Tsv,
+            WriterOptions {
+                measures: BOTH,
                 ..WriterOptions::default()
             }
         ));

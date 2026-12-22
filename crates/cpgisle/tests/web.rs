@@ -169,3 +169,26 @@ fn same_errors() {
         }
     }
 }
+
+#[test]
+fn measures() {
+    for (format, ext) in [
+        ("tsv", "tsv"),
+        ("gff3", "gff3"),
+        ("json", "json"),
+        ("bed --bed-extra", "bed"),
+    ] {
+        same_output(&format!(
+            "detect ucsc --measures kmer,flank --shores -f {format} -o m.{ext} genome.fa planted.fa"
+        ));
+    }
+    same_output(
+        "detect ggf --measures kmer --mask soft --contigs g1,g2 --prefix p -f tsv genome.fa",
+    );
+    same_output(
+        "detect cpgcluster --stats-scope genome --measures kmer --kmer-exclude-regex ^g1$ --mask soft -f tsv -o m.tsv genome.2bit",
+    );
+    same_output(
+        "annotate --islands islands.bed --genome genome.fa.gz --measures kmer,flank --shores -f tsv -o a.tsv",
+    );
+}

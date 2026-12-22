@@ -20,6 +20,7 @@ clap.workspace = true
 cpgisle = { path = "../cpgisle", default-features = false }
 cpgisle-core.workspace = true
 cpgisle-io.workspace = true
+regex.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
