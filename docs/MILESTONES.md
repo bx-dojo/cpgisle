@@ -221,7 +221,8 @@ Decisions 2026-12-22 (from the cpgisle-analyses report
 (`--measures kmer,flank`); k-mer counts over everything in the input, with
 `--kmer-exclude-regex` to leave sequences out; columns `kmer_copies` and
 `flank_contrast` after `algorithm`, in every format but plain `bed` and `ucsc`;
-no filter option; no default filter. Not implemented: entropy, DUST, CpG
+no filter option (replaced on 2026-12-23, see M11); no default filter. Not
+implemented: entropy, DUST, CpG
 spacing, CpG_MI, and a shuffled-genome null model. Spec: ALGORITHMS §8, DESIGN
 §7.5, §8.6, §10.3, §11.
 
@@ -242,3 +243,23 @@ chromosomes; default output unchanged; documentation and benchmarks committed.
 the k-mer copy number and 1.5 s without (BENCHMARKS M10). Released in
 **0.4.0** (`release/0.4.0`), to be checked against the prototype by
 cpgisle-analyses.
+
+---
+
+## M11: Filter on the k-mer copy number
+Decisions 2026-12-23 (from the cpgisle-analyses session, commit 5d32337):
+`--max-kmer-copies N` for `detect` and `annotate --genome`, off by default, no
+automatic cut-off and no mixture model; islands without a copy number are
+dropped; it works without `--measures kmer`, which alone adds the column; no
+filter on `flank_contrast`. For the version after 0.4.0. Spec: DESIGN §7.5,
+§8.6, ALGORITHMS §8.3.
+
+- [ ] Core: flanks, open sea and clusters for islands that are already features
+- [ ] CLI: `--max-kmer-copies`, validation, filter and third pass; output identical for any `--threads` and `--chunk-size`, and without the option identical to 0.4.0
+- [ ] Web version: same output as the CLI
+- [ ] hg38, every detector: the reference counts at N = 3 and 5, and the same features as filtering the TSV and running `annotate`
+- [ ] Docs: USAGE (option, how to choose N, limits, what to report), CHANGELOG, BENCHMARKS
+
+**Acceptance:** on hg38 the kept islands equal the reference counts for all five
+detectors; with shores, shelves, open sea and clusters the features equal those
+of the recipe in USAGE; default output unchanged.
