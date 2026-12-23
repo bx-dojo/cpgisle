@@ -6,7 +6,7 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-## [0.4.0] - 2026-12-23
+## [0.4.0] - 2026-12-24
 
 Optional quality measures per island: how often its sequence recurs in the
 genome, and its CpG density against its flanks.
