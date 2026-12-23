@@ -41,14 +41,13 @@ use cpgisle_io::output::{
 };
 use crossbeam_channel::Receiver;
 use indicatif::ProgressBar;
-use regex::Regex;
 use tracing::{debug, info, warn};
 
 use crate::feed::{Event, Inputs, Work, produce, resolve_selection};
 use crate::progress;
 use cpgisle::config::{
-    AnnotateConfig, ContigSelection, FitMethod, HmmFitConfig, OutputConfig, OutputTarget,
-    ProfileConfig, ProfileOutput, Reference, RunConfig, StatsConfig, TrackOutput,
+    AnnotateConfig, ContigSelection, FitMethod, HmmFitConfig, KmerCounting, OutputConfig,
+    OutputTarget, ProfileConfig, ProfileOutput, Reference, RunConfig, StatsConfig, TrackOutput,
 };
 use cpgisle::held::{Held, HeldContig, kmer_message};
 use cpgisle::report::{Level, Summary, check_bounds, check_overlaps, name_list};
@@ -60,15 +59,14 @@ use cpgisle::select::Selection;
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     let mut detector = cfg.algorithm.with_model_file()?.detector()?;
-    let kmer = cfg.pipeline.measures.kmer_copies;
-    let selection = island_selection(&cfg.selection, kmer, cfg.kmer_exclude.as_ref())?;
+    let selection = island_selection(&cfg.selection, cfg.kmer.as_ref())?;
     let pool = worker_pool(cfg.threads)?;
     let src = Inputs {
         paths: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.pipeline.chunk_size,
-        keep_original: kmer && cfg.mask == MaskPolicy::SoftToN,
+        keep_original: cfg.kmer.is_some() && cfg.mask == MaskPolicy::SoftToN,
     };
     if detector.needs_genome_stats() {
         let stats = genome_stats(&src, &selection, &pool)?;
@@ -85,7 +83,7 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         selection: &selection,
         source: IslandSource::Detect(detector.as_ref()),
         opts: cfg.pipeline,
-        kmer_exclude: cfg.kmer_exclude.as_ref(),
+        kmer: cfg.kmer.as_ref(),
         output: &cfg.output,
         track: cfg.track.as_ref(),
         progress: cfg.progress,
@@ -97,14 +95,12 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
 /// whose k-mers will be counted is measured on the way.
 fn island_selection(
     sel: &ContigSelection,
-    kmer: bool,
-    exclude: Option<&Regex>,
+    kmer: Option<&KmerCounting>,
 ) -> anyhow::Result<Selection> {
     let selection = resolve_selection(sel)?;
-    Ok(if kmer {
-        selection.measuring_counted(exclude)
-    } else {
-        selection
+    Ok(match kmer {
+        Some(k) => selection.measuring_counted(k.exclude.as_ref()),
+        None => selection,
     })
 }
 
@@ -139,8 +135,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
             (name.clone(), raw)
         })
         .collect();
-    let kmer = cfg.pipeline.measures.kmer_copies;
-    let selection = island_selection(&cfg.selection, kmer, cfg.kmer_exclude.as_ref())?;
+    let selection = island_selection(&cfg.selection, cfg.kmer.as_ref())?;
     match &cfg.reference {
         Reference::Genome { path, format, mask } => {
             let paths = [path.clone()];
@@ -149,7 +144,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
                 format: *format,
                 mask: *mask,
                 chunk_size: cfg.pipeline.chunk_size,
-                keep_original: kmer && *mask == MaskPolicy::SoftToN,
+                keep_original: cfg.kmer.is_some() && *mask == MaskPolicy::SoftToN,
             };
             let job = Job {
                 src: &src,
@@ -159,7 +154,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
                     contigs: &bed.order,
                 },
                 opts: cfg.pipeline,
-                kmer_exclude: cfg.kmer_exclude.as_ref(),
+                kmer: cfg.kmer.as_ref(),
                 output: &cfg.output,
                 track: None,
                 progress: cfg.progress,
@@ -465,8 +460,8 @@ struct Job<'a> {
     selection: &'a Selection,
     source: IslandSource<'a>,
     opts: PipelineOptions,
-    /// Sequences left out of the k-mer counts (`--kmer-exclude-regex`).
-    kmer_exclude: Option<&'a Regex>,
+    /// K-mer counting, if the copy numbers are needed.
+    kmer: Option<&'a KmerCounting>,
     output: &'a OutputConfig,
     /// Score track output (`detect hmm --track`).
     track: Option<&'a TrackOutput>,
@@ -494,7 +489,13 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
     let cancel = AtomicBool::new(false);
     let worker = Worker {
         source: job.source,
-        opts: job.opts,
+        // The filter comes before flanks, open sea and clusters.
+        opts: if job.kmer.is_some_and(|k| k.max_copies.is_some()) {
+            job.opts.islands_only()
+        } else {
+            job.opts
+        },
+        kmer: job.kmer.is_some(),
         render_track: job.track.map(|t| usize::from(t.decimals)),
     };
     let required = match job.source {
@@ -502,7 +503,7 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
         IslandSource::Detect(_) => &[],
     };
     let process = |work: Work| worker.process(work);
-    let mut held = job.opts.measures.kmer_copies.then(Held::default);
+    let mut held = job.kmer.map(|_| Held::default());
 
     let summary = std::thread::scope(|s| {
         let cancel = &cancel;
@@ -523,20 +524,16 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
         drop(event_rx);
         summary
     });
-    let counted = match (&summary, held) {
-        (Ok(_), Some(held)) => {
-            if let Some(bar) = bar {
-                bar.set_message("counting k-mers (second pass)");
-            }
-            write_with_copies(held, job, pool, writer.as_mut())
+    let summary = summary.and_then(|mut summary| {
+        if let (Some(held), Some(kmer)) = (held, job.kmer) {
+            write_with_copies(held, kmer, job, pool, bar, writer.as_mut(), &mut summary)?;
         }
-        _ => Ok(()),
-    };
+        Ok(summary)
+    });
     if let Some(bar) = bar {
         bar.finish_and_clear();
     }
     let summary = summary?;
-    counted?;
     writer.finish().context("writing output")?;
     if let Some(mut t) = track {
         t.flush().context("writing the track")?;
@@ -545,14 +542,24 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The second pass of `--measures kmer` (DESIGN §8.6): count the k-mers of
-/// the held islands in the whole input, unmasked, then write the features.
+/// The later passes (DESIGN §8.6): count the k-mers of the held islands in
+/// the whole input, unmasked; with `--max-kmer-copies`, drop islands and read
+/// the contigs again to annotate those left; then write the features.
 fn write_with_copies(
     mut held: Held,
+    kmer: &KmerCounting,
     job: &Job,
     pool: &rayon::ThreadPool,
+    bar: Option<&ProgressBar>,
     writer: &mut dyn FeatureWriter,
+    summary: &mut Summary,
 ) -> anyhow::Result<()> {
+    let progress = |msg: &'static str| {
+        if let Some(bar) = bar {
+            bar.set_message(msg);
+        }
+    };
+    progress("counting k-mers (second pass)");
     let table = pool.install(|| held.table())?;
     let src = Inputs {
         mask: MaskPolicy::Ignore,
@@ -561,10 +568,41 @@ fn write_with_copies(
     };
     let chunk_size = src.chunk_size;
     let count = |work: Work| Ok(table.count(&work.contig().seq, chunk_size));
-    let counted = pre_pass(&src, &Selection::counted(job.kmer_exclude), pool, &count)
-        .context("counting k-mers")?;
+    let counted = pre_pass(
+        &src,
+        &Selection::counted(kmer.exclude.as_ref()),
+        pool,
+        &count,
+    )
+    .context("counting k-mers")?;
     info!("{}", kmer_message(&table, counted.iter().sum()));
     pool.install(|| held.fill(&table));
+    if let Some(max) = kmer.max_copies {
+        warn!("{}", held.filter(max).message(max));
+        if job.opts.annotates() {
+            progress("annotating the islands left (third pass)");
+            let src = Inputs {
+                keep_original: false,
+                ..*job.src
+            };
+            let annotate = |work: Work| {
+                let contig_idx = work.contig_idx;
+                let contig = work.contig();
+                let target = Target {
+                    contig_idx,
+                    len: contig.seq.len() as u64,
+                    seq: Some(&contig.seq),
+                    algorithm: job.source.algorithm(),
+                };
+                held.annotated(&contig.name, &target, &job.opts)
+            };
+            let features = pre_pass(&src, &job.selection.without_counted(), pool, &annotate)
+                .context("annotating the islands left")?;
+            held.replace(features)?;
+        }
+        summary.recount(held.contigs().iter().map(|c| &c.features[..]));
+    }
+    held.label();
     held.write(writer)
 }
 
@@ -856,7 +894,7 @@ struct ContigDone {
     all_n: bool,
     report: NormalizeReport,
     result: ContigResult,
-    /// The islands' bases, for the k-mer counts (`--measures kmer`).
+    /// The islands' bases, for the k-mer counts.
     bases: Option<IslandBases>,
     /// The score track rendered as bedGraph (`--track`).
     track_text: Option<Vec<u8>>,
@@ -874,11 +912,23 @@ enum IslandSource<'a> {
     },
 }
 
+impl IslandSource<'_> {
+    /// The algorithm name of the features.
+    fn algorithm(self) -> &'static str {
+        match self {
+            Self::Detect(detector) => detector.name(),
+            Self::Given { .. } => EXTERNAL,
+        }
+    }
+}
+
 /// Worker-side processing of one contig.
 #[derive(Clone, Copy)]
 struct Worker<'a> {
     source: IslandSource<'a>,
     opts: PipelineOptions,
+    /// Keep the islands' bases for the k-mer counts.
+    kmer: bool,
     /// Render the detector's score track with this many decimals
     /// (`--track`).
     render_track: Option<usize>,
@@ -887,8 +937,7 @@ struct Worker<'a> {
 impl Worker<'_> {
     fn process(self, work: Work) -> anyhow::Result<ContigDone> {
         let contig_idx = work.contig_idx;
-        let kmer = self.opts.measures.kmer_copies;
-        let (contig, original) = work.contig_with_original(kmer);
+        let (contig, original) = work.contig_with_original(self.kmer);
         let view = ContigView::whole(&contig.name, &contig.seq);
         let result = match self.source {
             IslandSource::Detect(detector) => {
@@ -919,7 +968,7 @@ impl Worker<'_> {
             }
             out
         });
-        let bases = kmer.then(|| {
+        let bases = self.kmer.then(|| {
             let seq = original.as_ref().unwrap_or(&contig.seq);
             IslandBases::new(seq, &result.features)
         });
@@ -980,16 +1029,17 @@ fn collect(
                         warn!("contig {name} consists only of N");
                     }
                     debug!("{name}: {len} bp, {} features", result.features.len());
-                    let labels = ids.assign(&result.features);
                     sum.add(len, &result.features);
                     if let (Some(held), Some(bases)) = (held.as_deref_mut(), bases) {
                         held.push(HeldContig {
                             name: name.clone(),
+                            len,
                             features: result.features,
-                            labels,
                             bases,
+                            labels: Vec::new(),
                         });
                     } else {
+                        let labels = ids.assign(&result.features);
                         writer
                             .write_contig(&name, &result.features, &labels)
                             .context("writing output")?;

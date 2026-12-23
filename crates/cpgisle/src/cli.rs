@@ -917,6 +917,13 @@ pub struct MeasureOpts {
     /// is counted, whatever the contig selection.
     #[arg(hide_short_help = true, long, value_name = "RE")]
     pub kmer_exclude_regex: Option<String>,
+
+    /// Keep only islands with a k-mer copy number (see --measures kmer) of at
+    /// most N; 3 to 5 is a good start. Shores, shelves, open sea and clusters
+    /// follow from the islands kept. Works with every output format; the
+    /// copy numbers are written only with --measures kmer.
+    #[arg(long, value_name = "N", allow_negative_numbers = true)]
+    pub max_kmer_copies: Option<f64>,
 }
 
 /// An island quality measure (`--measures`).

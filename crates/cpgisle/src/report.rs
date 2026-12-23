@@ -44,6 +44,17 @@ impl Summary {
         self.annotation += features.len() as u64 - islands;
     }
 
+    /// Replace the feature counts by those of `contigs`, the features of each
+    /// contig after the filter.
+    pub fn recount<'a>(&mut self, contigs: impl Iterator<Item = &'a [Feature]>) {
+        let (n, bases) = (self.contigs, self.bases);
+        (self.islands, self.annotation) = (0, 0);
+        for features in contigs {
+            self.add(0, features);
+        }
+        (self.contigs, self.bases) = (n, bases);
+    }
+
     /// The end-of-run messages.
     pub fn messages(&self) -> Vec<(Level, String)> {
         let mut out = Vec::new();

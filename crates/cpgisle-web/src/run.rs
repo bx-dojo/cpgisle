@@ -16,8 +16,8 @@ use clap::error::ErrorKind;
 use clap::{CommandFactory, Parser};
 use cpgisle::cli::{Cli, Command};
 use cpgisle::config::{
-    AlgorithmParams, AnnotateConfig, OutputConfig, OutputTarget, Reference, RunConfig, TrackOutput,
-    UsageError,
+    AlgorithmParams, AnnotateConfig, KmerCounting, OutputConfig, OutputTarget, Reference,
+    RunConfig, TrackOutput, UsageError,
 };
 use cpgisle::held::{Held, HeldContig, kmer_message};
 pub use cpgisle::report::Level;
@@ -40,7 +40,6 @@ use cpgisle_io::output::track::render_track;
 use cpgisle_io::output::{
     BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
 };
-use regex::Regex;
 use serde_json::{Value, json};
 
 use crate::files::FileSet;
@@ -423,8 +422,11 @@ struct Collector {
     track: Option<(Box<dyn Write>, usize)>,
     ids: IdAssigner,
     sum: Summary,
-    formula: ObsExpFormula,
-    /// Features waiting for the k-mer counts (`--measures kmer`).
+    /// Options of the whole run; see [`Collector::first_pass`].
+    opts: PipelineOptions,
+    algorithm: &'static str,
+    kmer: Option<KmerCounting>,
+    /// Features waiting for the k-mer counts.
     held: Option<Held>,
 }
 
@@ -433,7 +435,9 @@ impl Collector {
         ctx: &mut Ctx,
         output: &OutputConfig,
         track: Option<&TrackOutput>,
-        opts: &PipelineOptions,
+        opts: PipelineOptions,
+        algorithm: &'static str,
+        kmer: Option<&KmerCounting>,
     ) -> anyhow::Result<Self> {
         let mut writer = ctx.open_writer(output);
         writer.begin().context("writing output")?;
@@ -456,9 +460,21 @@ impl Collector {
             track,
             ids: IdAssigner::new(),
             sum: Summary::default(),
-            formula: opts.formula,
-            held: opts.measures.kmer_copies.then(Held::default),
+            opts,
+            algorithm,
+            kmer: kmer.cloned(),
+            held: kmer.map(|_| Held::default()),
         })
+    }
+
+    /// Options of the first pass: `--max-kmer-copies` comes before flanks,
+    /// open sea and clusters.
+    fn first_pass(&self) -> PipelineOptions {
+        if self.kmer.as_ref().is_some_and(|k| k.max_copies.is_some()) {
+            self.opts.islands_only()
+        } else {
+            self.opts
+        }
     }
 
     /// Write one processed contig.
@@ -475,12 +491,6 @@ impl Collector {
         } else if contig.seq.iter().all(|&b| b == b'N') {
             ctx.warn(format!("contig {name} consists only of N"));
         }
-        let labels = self.ids.assign(&result.features);
-        if self.held.is_none() {
-            self.writer
-                .write_contig(name, &result.features, &labels)
-                .context("writing output")?;
-        }
         if let Some((out, decimals)) = &mut self.track {
             let mut text = Vec::new();
             if let Some(t) = result.track.take() {
@@ -490,56 +500,102 @@ impl Collector {
         }
         self.sum.report.merge(&contig.report);
         self.sum.add(len, &result.features);
-        ctx.view.add(
-            name,
-            len,
-            Some(&contig.seq),
-            self.formula,
-            &result.features,
-            &labels,
-        );
+        ctx.view
+            .add_contig(name, len, Some(&contig.seq), self.opts.formula);
         if let Some(held) = &mut self.held {
             let seq = loaded.original.as_ref().unwrap_or(&contig.seq);
             held.push(HeldContig {
                 name: name.clone(),
+                len,
                 bases: IslandBases::new(seq, &result.features),
                 features: result.features,
-                labels,
+                labels: Vec::new(),
             });
+        } else {
+            let labels = self.ids.assign(&result.features);
+            self.writer
+                .write_contig(name, &result.features, &labels)
+                .context("writing output")?;
+            ctx.view.add_features(&result.features, &labels);
         }
         Ok(())
     }
 
-    /// Count the k-mers of the held islands, if any, in everything `reading`
-    /// reads except names matching `exclude` (the binary's
-    /// `write_with_copies`); then finish the outputs.
+    /// The later passes over what `reading` reads (the binary's
+    /// `write_with_copies`): count the k-mers of the held islands; with
+    /// `--max-kmer-copies`, drop islands and annotate those left on the
+    /// contigs of `selection`; then write the features.
+    fn write_with_copies(
+        &mut self,
+        mut held: Held,
+        kmer: &KmerCounting,
+        ctx: &mut Ctx,
+        reading: &Reading,
+        selection: &Selection,
+    ) -> anyhow::Result<()> {
+        let table = held.table()?;
+        let unmasked = Reading {
+            mask: MaskPolicy::Ignore,
+            keep_original: false,
+            ..*reading
+        };
+        let mut counted = 0u64;
+        let all = Selection::counted(kmer.exclude.as_ref());
+        ctx.read_contigs(&unmasked, &all, &[], false, &mut |ctx, _, loaded| {
+            let contig = loaded.contig;
+            (ctx.progress)(&format!("counting k-mers: {}", contig.name));
+            counted += table.count(&contig.seq, reading.chunk_size);
+            Ok(())
+        })
+        .context("counting k-mers")?;
+        ctx.info(kmer_message(&table, counted));
+        held.fill(&table);
+        if let Some(max) = kmer.max_copies {
+            ctx.warn(held.filter(max).message(max));
+            if self.opts.annotates() {
+                let reading = Reading {
+                    keep_original: false,
+                    ..*reading
+                };
+                let selection = selection.without_counted();
+                let mut features = Vec::new();
+                ctx.read_contigs(&reading, &selection, &[], false, &mut |ctx, idx, loaded| {
+                    let contig = loaded.contig;
+                    (ctx.progress)(&format!("annotating: {}", contig.name));
+                    let target = Target {
+                        contig_idx: idx,
+                        len: contig.seq.len() as u64,
+                        seq: Some(&contig.seq),
+                        algorithm: self.algorithm,
+                    };
+                    features.push(held.annotated(&contig.name, &target, &self.opts)?);
+                    Ok(())
+                })
+                .context("annotating the islands left")?;
+                held.replace(features)?;
+            }
+            self.sum
+                .recount(held.contigs().iter().map(|c| &c.features[..]));
+        }
+        held.label();
+        held.write(self.writer.as_mut())?;
+        for c in held.contigs() {
+            ctx.view.add_features(&c.features, &c.labels);
+        }
+        Ok(())
+    }
+
+    /// Write what is held, if anything, and finish the outputs.
     fn finish(
         mut self,
         ctx: &mut Ctx,
         reading: &Reading,
-        exclude: Option<&Regex>,
+        selection: &Selection,
         counted_len: u64,
     ) -> anyhow::Result<()> {
-        if let Some(mut held) = self.held.take() {
+        if let (Some(mut held), Some(kmer)) = (self.held.take(), self.kmer.take()) {
             held.counted_len = counted_len;
-            let table = held.table()?;
-            let reading = Reading {
-                mask: MaskPolicy::Ignore,
-                keep_original: false,
-                ..*reading
-            };
-            let mut counted = 0u64;
-            let selection = Selection::counted(exclude);
-            ctx.read_contigs(&reading, &selection, &[], false, &mut |ctx, _, loaded| {
-                let contig = loaded.contig;
-                (ctx.progress)(&format!("counting k-mers: {}", contig.name));
-                counted += table.count(&contig.seq, reading.chunk_size);
-                Ok(())
-            })
-            .context("counting k-mers")?;
-            ctx.info(kmer_message(&table, counted));
-            held.fill(&table);
-            held.write(self.writer.as_mut())?;
+            self.write_with_copies(held, &kmer, ctx, reading, selection)?;
         }
         self.writer.finish().context("writing output")?;
         if let Some((mut t, _)) = self.track {
@@ -562,17 +618,16 @@ fn detect(cfg: &RunConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
         params.model = parse_params(&text, &path.display().to_string())?;
     }
     let mut detector = algorithm.detector()?;
-    let kmer = cfg.pipeline.measures.kmer_copies;
     let mut selection = ctx.selection(&cfg.selection)?;
-    if kmer {
-        selection = selection.measuring_counted(cfg.kmer_exclude.as_ref());
+    if let Some(k) = &cfg.kmer {
+        selection = selection.measuring_counted(k.exclude.as_ref());
     }
     let reading = Reading {
         inputs: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.pipeline.chunk_size,
-        keep_original: kmer && cfg.mask == MaskPolicy::SoftToN,
+        keep_original: cfg.kmer.is_some() && cfg.mask == MaskPolicy::SoftToN,
     };
     if detector.needs_genome_stats() {
         let mut stats = GenomeStats::default();
@@ -596,8 +651,15 @@ fn detect(cfg: &RunConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
         ));
         detector.prepare(&stats)?;
     }
-    let mut out = Collector::open(ctx, &cfg.output, cfg.track.as_ref(), &cfg.pipeline)?;
-    let opts = cfg.pipeline;
+    let mut out = Collector::open(
+        ctx,
+        &cfg.output,
+        cfg.track.as_ref(),
+        cfg.pipeline,
+        detector.name(),
+        cfg.kmer.as_ref(),
+    )?;
+    let opts = out.first_pass();
     let len = ctx.read_contigs(&reading, &selection, &[], true, &mut |ctx, idx, loaded| {
         let contig = &loaded.contig;
         (ctx.progress)(&format!("{}: {} bp", contig.name, contig.seq.len()));
@@ -607,7 +669,7 @@ fn detect(cfg: &RunConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
             .with_context(|| format!("processing contig {}", contig.name))?;
         out.contig(ctx, &loaded, result)
     })?;
-    out.finish(ctx, &reading, cfg.kmer_exclude.as_ref(), len)
+    out.finish(ctx, &reading, &selection, len)
 }
 
 /// `annotate` (the binary's `run::annotate`).
@@ -640,10 +702,9 @@ fn annotate(cfg: &AnnotateConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
             (name.clone(), raw)
         })
         .collect();
-    let kmer = cfg.pipeline.measures.kmer_copies;
     let mut selection = ctx.selection(&cfg.selection)?;
-    if kmer {
-        selection = selection.measuring_counted(cfg.kmer_exclude.as_ref());
+    if let Some(k) = &cfg.kmer {
+        selection = selection.measuring_counted(k.exclude.as_ref());
     }
     match &cfg.reference {
         Reference::Genome { path, format, mask } => {
@@ -653,10 +714,17 @@ fn annotate(cfg: &AnnotateConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
                 format: *format,
                 mask: *mask,
                 chunk_size: cfg.pipeline.chunk_size,
-                keep_original: kmer && *mask == MaskPolicy::SoftToN,
+                keep_original: cfg.kmer.is_some() && *mask == MaskPolicy::SoftToN,
             };
-            let mut out = Collector::open(ctx, &cfg.output, None, &cfg.pipeline)?;
-            let opts = cfg.pipeline;
+            let mut out = Collector::open(
+                ctx,
+                &cfg.output,
+                None,
+                cfg.pipeline,
+                EXTERNAL,
+                cfg.kmer.as_ref(),
+            )?;
+            let opts = out.first_pass();
             let len = ctx.read_contigs(
                 &reading,
                 &selection,
@@ -684,7 +752,7 @@ fn annotate(cfg: &AnnotateConfig, ctx: &mut Ctx) -> anyhow::Result<()> {
                     out.contig(ctx, &loaded, result)
                 },
             )?;
-            out.finish(ctx, &reading, cfg.kmer_exclude.as_ref(), len)
+            out.finish(ctx, &reading, &selection, len)
         }
         Reference::ChromSizes(path) => annotate_sizes(cfg, path, &bed, &islands, &selection, ctx),
     }
@@ -753,8 +821,8 @@ fn annotate_sizes(
             .write_contig(name, &features, &labels)
             .context("writing output")?;
         sum.add(*len, &features);
-        ctx.view
-            .add(name, *len, None, cfg.pipeline.formula, &features, &labels);
+        ctx.view.add_contig(name, *len, None, cfg.pipeline.formula);
+        ctx.view.add_features(&features, &labels);
         contig_idx += 1;
     }
     writer.finish().context("writing output")?;
@@ -766,6 +834,8 @@ fn annotate_sizes(
 #[derive(Debug, Default)]
 struct View {
     contigs: Vec<Value>,
+    /// Contigs that have their features.
+    filled: usize,
     features: usize,
     truncated: bool,
 }
@@ -776,18 +846,41 @@ fn round4(x: f64) -> Value {
 }
 
 impl View {
-    /// Add a contig: its features (while fewer than [`MAX_VIEW_FEATURES`]
-    /// are kept) and, with a sequence, GC and obs/exp in up to
-    /// [`PLOT_BINS`] bins.
-    fn add(
-        &mut self,
-        name: &str,
-        len: u64,
-        seq: Option<&[u8]>,
-        formula: ObsExpFormula,
-        features: &[Feature],
-        labels: &[FeatureLabels],
-    ) {
+    /// Add a contig and, with a sequence, GC and obs/exp in up to
+    /// [`PLOT_BINS`] bins. Its features follow with [`View::add_features`].
+    fn add_contig(&mut self, name: &str, len: u64, seq: Option<&[u8]>, formula: ObsExpFormula) {
+        let (bin, gc, oe) = match seq {
+            Some(seq) => {
+                let bin = len.div_ceil(PLOT_BINS).max(MIN_PLOT_BIN);
+                let prof = profile(
+                    seq,
+                    ProfileParams {
+                        window: bin,
+                        step: bin,
+                    },
+                );
+                let values = |m: Metric| -> Vec<Value> {
+                    (0..prof.windows.len())
+                        .map(|i| prof.value(i, m, formula).map_or(Value::Null, round4))
+                        .collect()
+                };
+                (bin, values(Metric::Gc), values(Metric::ObsExp))
+            }
+            None => (0, Vec::new(), Vec::new()),
+        };
+        self.contigs.push(json!({
+            "name": name,
+            "len": len,
+            "features": [],
+            "bin": bin,
+            "gc": gc,
+            "obs_exp": oe,
+        }));
+    }
+
+    /// Add the features of the next contig without any, in the order of
+    /// [`View::add_contig`], while fewer than [`MAX_VIEW_FEATURES`] are kept.
+    fn add_features(&mut self, features: &[Feature], labels: &[FeatureLabels]) {
         let room = MAX_VIEW_FEATURES.saturating_sub(self.features);
         if features.len() > room {
             self.truncated = true;
@@ -813,33 +906,10 @@ impl View {
             })
             .collect();
         self.features += rows.len();
-        let (bin, gc, oe) = match seq {
-            Some(seq) => {
-                let bin = len.div_ceil(PLOT_BINS).max(MIN_PLOT_BIN);
-                let prof = profile(
-                    seq,
-                    ProfileParams {
-                        window: bin,
-                        step: bin,
-                    },
-                );
-                let values = |m: Metric| -> Vec<Value> {
-                    (0..prof.windows.len())
-                        .map(|i| prof.value(i, m, formula).map_or(Value::Null, round4))
-                        .collect()
-                };
-                (bin, values(Metric::Gc), values(Metric::ObsExp))
-            }
-            None => (0, Vec::new(), Vec::new()),
-        };
-        self.contigs.push(json!({
-            "name": name,
-            "len": len,
-            "features": rows,
-            "bin": bin,
-            "gc": gc,
-            "obs_exp": oe,
-        }));
+        if let Some(contig) = self.contigs.get_mut(self.filled) {
+            contig["features"] = Value::Array(rows);
+        }
+        self.filled += 1;
     }
 
     fn into_json(self) -> Value {

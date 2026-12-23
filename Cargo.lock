@@ -347,7 +347,6 @@ dependencies = [
  "cpgisle",
  "cpgisle-core",
  "cpgisle-io",
- "regex",
  "serde_json",
  "tempfile",
  "wasm-bindgen",

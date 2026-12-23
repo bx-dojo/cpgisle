@@ -1977,7 +1977,7 @@ fn measures_usage_errors() {
         ),
         (
             vec!["detect", "ucsc", "--measures", "kmer", "-f", "tsv", "-"],
-            "reads the sequence twice",
+            "read the sequence more than once",
         ),
         (
             vec!["detect", "ucsc", "--measures", "dust", "-f", "tsv", genome],
@@ -2037,7 +2037,7 @@ fn measures_usage_errors() {
                 "-f",
                 "tsv",
             ],
-            "reads the sequence twice",
+            "read the sequence more than once",
         ),
     ] {
         cpgisle()
@@ -2063,4 +2063,293 @@ fn flank_contrast_works_on_stdin_and_in_bed_extra() {
         6 + 8 + 1,
         "{out}"
     );
+}
+
+// ------------------------------------- filter on the copy number (M11)
+
+/// Contigs with unique islands and copies of four repeated ones, some close
+/// enough for their shores, shelves and clusters to interact.
+fn repeats_fasta() -> tempfile::NamedTempFile {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = |n: usize, island: bool| -> Vec<u8> {
+        (0..n)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                let r = usize::try_from(state % 100).unwrap();
+                if island {
+                    b"CGAT"[usize::from(r >= 40) + usize::from(r >= 80) + usize::from(r >= 90)]
+                } else {
+                    b"ATCG"[usize::from(r >= 35) + usize::from(r >= 70) + usize::from(r >= 85)]
+                }
+            })
+            .collect()
+    };
+    let repeats: Vec<Vec<u8>> = (0..4).map(|i| random(400 + 100 * i, true)).collect();
+    let mut fa = String::new();
+    for contig in 0..12 {
+        writeln!(fa, ">r{contig:02}").unwrap();
+        let mut seq = random(900, false);
+        for i in 0..8 {
+            // Alternate, with different patterns per contig; 12 * 8 / 2 / 4
+            // copies of each repeat.
+            if (contig + i) % 2 == 0 {
+                seq.extend(&repeats[(contig + i) % 8 / 2]);
+            } else {
+                seq.extend(random(500, true));
+            }
+            seq.extend(random([700, 2_500, 5_000, 12_000][(contig * i) % 4], false));
+        }
+        for line in seq.chunks(60) {
+            fa.push_str(std::str::from_utf8(line).unwrap());
+            fa.push('\n');
+        }
+    }
+    let mut file = tempfile::Builder::new().suffix(".fa").tempfile().unwrap();
+    std::io::Write::write_all(&mut file, fa.as_bytes()).unwrap();
+    file
+}
+
+/// Rows of a TSV without the columns `drop`, header included.
+fn without_columns(tsv: &str, drop: &[&str]) -> Vec<String> {
+    let mut lines = tsv.lines().filter(|l| !l.starts_with("##")).peekable();
+    let keep: Vec<bool> = lines
+        .peek()
+        .unwrap()
+        .trim_start_matches('#')
+        .split('\t')
+        .map(|c| !drop.contains(&c))
+        .collect();
+    lines
+        .map(|l| {
+            let fields = l.split('\t').zip(&keep);
+            let kept: Vec<&str> = fields.filter(|(_, k)| **k).map(|(f, _)| f).collect();
+            kept.join("\t")
+        })
+        .collect()
+}
+
+const REGIONS: [&str; 5] = [
+    "--shores",
+    "--shelves",
+    "--open-sea",
+    "--cluster-gap",
+    "3000",
+];
+
+#[test]
+fn max_kmer_copies_equals_filtering_the_table_and_annotating() {
+    let file = repeats_fasta();
+    let genome = file.path().to_str().unwrap();
+    for (algorithm, extra) in [
+        ("ucsc", &[][..]),
+        ("ucsc", &["--merge-gap", "800"]),
+        ("ucsc", &["--mask", "soft", "--exclude-regex", "^r0[37]$"]),
+        ("ggf", &["--kmer-exclude-regex", "^r0[1-4]$"]),
+        ("takai-jones", &[]),
+        ("cpgcluster", &[]),
+        ("hmm", &[]),
+    ] {
+        let kmer = ["-f", "tsv", "--no-header", "--measures", "kmer"];
+        let all = detect_path_with(algorithm, file.path(), &[&kmer[..], extra].concat());
+        let column = all.lines().next().unwrap().split('\t').count() - 1;
+        let (mut bed, mut given) = (String::new(), String::new());
+        for l in all.lines().skip(1) {
+            let f: Vec<&str> = l.split('\t').collect();
+            writeln!(given, "{}\t{}\t{}", f[0], f[1], f[2]).unwrap();
+            if f[column].parse::<f64>().is_ok_and(|v| v <= 3.0) {
+                writeln!(bed, "{}\t{}\t{}", f[0], f[1], f[2]).unwrap();
+            }
+        }
+        let kept = bed.lines().count();
+        let islands = all.lines().count() - 1;
+        assert!(0 < kept && kept < islands, "{algorithm}: {kept}/{islands}");
+        let bed = temp_file(&bed);
+        // The merging was done before the filter.
+        let extra_annotate = if extra.first() == Some(&"--merge-gap") {
+            &[][..]
+        } else {
+            extra
+        };
+        let isl = bed.path().to_str().unwrap();
+        let recipe = [
+            &["--islands", isl, "--genome", genome][..],
+            &kmer,
+            &REGIONS,
+            extra_annotate,
+        ]
+        .concat();
+        let filter = ["--max-kmer-copies", "3"];
+        let filtered = detect_path_with(
+            algorithm,
+            file.path(),
+            &[&kmer[..], &REGIONS, &filter, extra].concat(),
+        );
+        // IDs, parents and statistics included; `annotate` knows no scores.
+        let drop = ["score", "p_value", "algorithm"];
+        assert_eq!(
+            without_columns(&filtered, &drop),
+            without_columns(&annotate(&recipe), &drop),
+            "{algorithm} {extra:?}"
+        );
+        // Without shores etc. (no third pass) the islands are the same rows
+        // as in the unfiltered table, but for their IDs.
+        let plain = detect_path_with(
+            algorithm,
+            file.path(),
+            &[&kmer[..], &filter, extra].concat(),
+        );
+        let rows = without_columns(&plain, &["id"]);
+        assert_eq!(rows.len(), kept + 1);
+        let table = without_columns(&all, &["id"]);
+        assert!(rows.iter().all(|r| table.contains(r)), "{algorithm}");
+        // `annotate` filters like `detect`.
+        let given = temp_file(&given);
+        let given = given.path().to_str().unwrap();
+        let from_annotate = annotate(
+            &[
+                &["--islands", given, "--genome", genome][..],
+                &kmer,
+                &REGIONS,
+                &filter,
+                extra_annotate,
+            ]
+            .concat(),
+        );
+        assert_eq!(
+            without_columns(&from_annotate, &drop),
+            without_columns(&filtered, &drop),
+            "{algorithm} {extra:?}"
+        );
+    }
+}
+
+#[test]
+fn max_kmer_copies_is_identical_across_threads_and_chunk_sizes() {
+    let file = repeats_fasta();
+    let run = |extra: &[&str]| {
+        let args = ["-f", "tsv", "--max-kmer-copies", "3.5"];
+        detect_path_with("ucsc", file.path(), &[&args[..], &REGIONS, extra].concat())
+    };
+    let want = run(&["--threads", "1"]);
+    assert!(want.lines().count() > 20, "{want}");
+    // No column unless --measures asks for it, but the cut-off is recorded.
+    assert!(!want.contains("kmer_copies\t") && !want.contains("\tkmer_copies"));
+    assert!(
+        want.lines()
+            .next()
+            .unwrap()
+            .contains(" max_kmer_copies=3.5 ")
+    );
+    for extra in [
+        &["--threads", "8"][..],
+        &["--threads", "8", "--chunk-size", "100"],
+        &["--threads", "3", "--chunk-size", "7"],
+        &["--threads", "1", "--chunk-size", "0"],
+    ] {
+        assert_eq!(run(extra), want, "{extra:?}");
+    }
+}
+
+#[test]
+fn max_kmer_copies_works_with_every_format_and_reports_what_it_drops() {
+    let file = repeats_fasta();
+    let genome = file.path().to_str().unwrap();
+    let lines = |extra: &[&str]| -> usize {
+        detect_path_with("ucsc", file.path(), &[&["--no-header"][..], extra].concat())
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .count()
+    };
+    let (all, kept) = (lines(&[]), lines(&["--max-kmer-copies", "3"]));
+    assert!(0 < kept && kept < all);
+    for format in ["bed", "ucsc", "tsv", "gff3", "ndjson"] {
+        assert_eq!(
+            lines(&["--max-kmer-copies", "3", "-f", format]),
+            kept,
+            "{format}"
+        );
+    }
+    // IDs have no gaps.
+    let bed = detect_path_with("ucsc", file.path(), &["--max-kmer-copies", "3"]);
+    for (i, l) in bed.lines().enumerate() {
+        assert_eq!(l.split('\t').nth(3).unwrap(), format!("cgi_{:06}", i + 1));
+    }
+    // The message, also without -v; an island shorter than k has no value.
+    let out = cpgisle()
+        .args(["detect", "ucsc", "--max-kmer-copies", "3", genome])
+        .output()
+        .unwrap();
+    let message = format!("{} of {all} islands dropped, 0 of them", all - kept);
+    let stderr = String::from_utf8(out.stderr).unwrap();
+    assert!(stderr.contains(&message), "{stderr}");
+    let short = temp_file("r00\t100\t104\n");
+    let islands = short.path().to_str().unwrap();
+    let args = ["annotate", "--islands", islands, "--genome", genome];
+    cpgisle()
+        .args(args)
+        .args(["--max-kmer-copies", "1000000"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "1 of 1 islands dropped, 1 of them",
+        ));
+    // Open sea is all that is left of a contig without islands.
+    let out = annotate(
+        &[
+            &args[1..],
+            &["--max-kmer-copies", "9", "--open-sea", "--contigs", "r00"],
+        ]
+        .concat(),
+    );
+    assert_eq!(out.lines().count(), 1, "{out}");
+    assert!(out.starts_with("r00\t0\t"), "{out}");
+}
+
+#[test]
+fn max_kmer_copies_usage_errors() {
+    let genome = fixture("genome.fa");
+    let genome = genome.to_str().unwrap();
+    let bed = temp_file("g1\t100\t600\n");
+    let bed = bed.path().to_str().unwrap();
+    let sizes = fixture("genome.fa.fai");
+    let sizes = sizes.to_str().unwrap();
+    for (args, message) in [
+        (
+            vec!["detect", "ucsc", "--max-kmer-copies", "5", "-"],
+            "read the sequence more than once",
+        ),
+        (
+            vec!["detect", "ucsc", "--max-kmer-copies", "-1", genome],
+            "must be a number of at least 0",
+        ),
+        (
+            vec!["detect", "ucsc", "--max-kmer-copies", "nan", genome],
+            "must be a number of at least 0",
+        ),
+        (
+            vec!["detect", "ucsc", "--max-kmer-copies", "few", genome],
+            "invalid value 'few'",
+        ),
+        (
+            vec![
+                "annotate",
+                "--islands",
+                bed,
+                "--chrom-sizes",
+                sizes,
+                "--max-kmer-copies",
+                "5",
+            ],
+            "use --genome",
+        ),
+    ] {
+        cpgisle()
+            .args(&args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(message));
+    }
 }
