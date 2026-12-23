@@ -304,3 +304,17 @@ k-mers (20 million for `ucsc`, 67 million for `ggf`). The Python prototype took
 Web version: the WebAssembly build, run in Node 18 on one thread, takes 278 s
 for `detect ucsc --measures kmer,flank` on hg38 (2bit), with 1.0 GB of wasm
 memory; the output is identical to the CLI's.
+
+## M11 (2026-12-23): filter on the copy number (`--max-kmer-copies`)
+
+As M10: hg38, 455 contigs, 16 threads, output to `/dev/null`, median of three
+runs, alternating the commands.
+
+| command | wall time (s) | peak RSS (GiB) |
+|---|---:|---:|
+| `detect ucsc --measures kmer` | 15.08 | 2.8 |
+| `detect ucsc --max-kmer-copies 5` | 14.70 | 2.8 |
+| `detect ucsc --max-kmer-copies 5 --shores --shelves` | 15.55 | 2.8 |
+
+The filter costs what the copy numbers cost. Shores, shelves, open sea and
+clusters need a third reading of the input, which adds about 1 s.

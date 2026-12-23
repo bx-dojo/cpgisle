@@ -254,12 +254,15 @@ dropped; it works without `--measures kmer`, which alone adds the column; no
 filter on `flank_contrast`. For the version after 0.4.0. Spec: DESIGN §7.5,
 §8.6, ALGORITHMS §8.3.
 
-- [ ] Core: flanks, open sea and clusters for islands that are already features
-- [ ] CLI: `--max-kmer-copies`, validation, filter and third pass; output identical for any `--threads` and `--chunk-size`, and without the option identical to 0.4.0
-- [ ] Web version: same output as the CLI
-- [ ] hg38, every detector: the reference counts at N = 3 and 5, and the same features as filtering the TSV and running `annotate`
-- [ ] Docs: USAGE (option, how to choose N, limits, what to report), CHANGELOG, BENCHMARKS
+- [x] Core: flanks, open sea and clusters for islands that are already features
+- [x] CLI: `--max-kmer-copies`, validation, filter and third pass; output identical for any `--threads` and `--chunk-size`, and without the option identical to 0.4.0
+- [x] Web version: same output as the CLI
+- [x] hg38, every detector: the reference counts at N = 3 and 5, and the same features as filtering the TSV and running `annotate`
+- [x] Docs: USAGE (option, how to choose N, limits, what to report), CHANGELOG, BENCHMARKS
 
 **Acceptance:** on hg38 the kept islands equal the reference counts for all five
 detectors; with shores, shelves, open sea and clusters the features equal those
 of the recipe in USAGE; default output unchanged.
+**Met 2026-12-23** (before review): all fifteen reference counts and all features
+agree (`docs/validation/kmer_filter_m11.md`); hg38 `ucsc` at 16 threads takes
+15 s, about 1 s more with shores and shelves (BENCHMARKS M11).
