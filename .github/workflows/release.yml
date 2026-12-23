@@ -51,24 +51,23 @@ jobs:
           done
       - name: Package
         run: |
+          mkdir assets
           for target in ${TARGETS//,/ }; do
             name="cpgisle-${GITHUB_REF_NAME//\//-}-$target"
             mkdir "$name"
             cp README.md LICENSE CHANGELOG.md CITATION.cff "$name/"
             if [[ "$target" == *windows* ]]; then
               cp "target/$target/release/cpgisle.exe" "$name/"
-              7z a "$name.zip" "$name" > /dev/null
+              7z a "assets/$name.zip" "$name" > /dev/null
             else
               cp "target/$target/release/cpgisle" "$name/"
-              tar czf "$name.tar.gz" "$name"
+              tar czf "assets/$name.tar.gz" "$name"
             fi
           done
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.name }}
-          path: |
-            cpgisle-*.tar.gz
-            cpgisle-*.zip
+          path: assets/
           if-no-files-found: error
 
   release:
@@ -87,6 +86,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          # Exactly the five archives, nothing else.
+          ls -l
+          [ "$(ls | wc -l)" -eq 5 ]
           sha256sum * > SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           # Release notes: this version's CHANGELOG section.
