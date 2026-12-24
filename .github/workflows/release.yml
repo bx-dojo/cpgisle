@@ -5,6 +5,8 @@ name: Release
 # (docs/RELEASING.md). Linux binaries are built on Ubuntu 22.04 (glibc 2.35).
 # Release branches run the build matrix too (no release), so the build is
 # known to work before tagging.
+# Both macOS binaries are built in one job: waiting for a macOS runner takes
+# longer than building, and a job that gets none in 15 minutes is cancelled.
 on:
   push:
     tags: ["v*"]
@@ -18,46 +20,55 @@ permissions:
 
 jobs:
   build:
-    name: ${{ matrix.target }}
+    name: ${{ matrix.name }}
     strategy:
       fail-fast: false
       matrix:
+        # targets: comma-separated; the tests run on the first one, which must
+        # be the runner's own platform.
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-22.04, test: true }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-22.04-arm, test: true }
-          - { target: aarch64-apple-darwin, os: macos-latest, test: true }
-          - { target: x86_64-apple-darwin, os: macos-latest, test: false }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, test: true }
+          - { name: linux-x86_64, os: ubuntu-22.04, targets: x86_64-unknown-linux-gnu }
+          - { name: linux-aarch64, os: ubuntu-22.04-arm, targets: aarch64-unknown-linux-gnu }
+          - { name: macos, os: macos-latest, targets: "aarch64-apple-darwin,x86_64-apple-darwin" }
+          - { name: windows-x86_64, os: windows-latest, targets: x86_64-pc-windows-msvc }
     runs-on: ${{ matrix.os }}
+    env:
+      TARGETS: ${{ matrix.targets }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.target }}
+          targets: ${{ matrix.targets }}
       - name: Test
-        if: matrix.test
-        run: cargo test --workspace --release --target ${{ matrix.target }}
+        run: cargo test --workspace --release --target "${TARGETS%%,*}"
       - name: Build
-        run: cargo build --release --locked --target ${{ matrix.target }} -p cpgisle
-      - name: Package
-        shell: bash
         run: |
-          name="cpgisle-${GITHUB_REF_NAME//\//-}-${{ matrix.target }}"
-          mkdir "$name"
-          cp README.md LICENSE CHANGELOG.md CITATION.cff "$name/"
-          if [[ "${{ matrix.target }}" == *windows* ]]; then
-            cp "target/${{ matrix.target }}/release/cpgisle.exe" "$name/"
-            7z a "$name.zip" "$name" > /dev/null
-            echo "ASSET=$name.zip" >> "$GITHUB_ENV"
-          else
-            cp "target/${{ matrix.target }}/release/cpgisle" "$name/"
-            tar czf "$name.tar.gz" "$name"
-            echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-          fi
+          for target in ${TARGETS//,/ }; do
+            cargo build --release --locked --target "$target" -p cpgisle
+          done
+      - name: Package
+        run: |
+          mkdir assets
+          for target in ${TARGETS//,/ }; do
+            name="cpgisle-${GITHUB_REF_NAME//\//-}-$target"
+            mkdir "$name"
+            cp README.md LICENSE CHANGELOG.md CITATION.cff "$name/"
+            if [[ "$target" == *windows* ]]; then
+              cp "target/$target/release/cpgisle.exe" "$name/"
+              7z a "assets/$name.zip" "$name" > /dev/null
+            else
+              cp "target/$target/release/cpgisle" "$name/"
+              tar czf "assets/$name.tar.gz" "$name"
+            fi
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
-          path: ${{ env.ASSET }}
+          name: ${{ matrix.name }}
+          path: assets/
+          if-no-files-found: error
 
   release:
     name: draft release
@@ -75,6 +86,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
+          # Exactly the five archives, nothing else.
+          ls -l
+          [ "$(ls | wc -l)" -eq 5 ]
           sha256sum * > SHA256SUMS
           version="${GITHUB_REF_NAME#v}"
           # Release notes: this version's CHANGELOG section.

@@ -8,13 +8,16 @@ authors:
   - given-names: Takaya
     family-names: Saito
 version: 0.4.0
-date-released: "2026-12-23"
+date-released: "2026-12-24"
 # Zenodo concept DOI: all versions, resolves to the latest.
 doi: 10.5281/zenodo.25026125
 identifiers:
   - type: doi
     value: 10.5281/zenodo.25026125
     description: All versions (resolves to the latest)
+  - type: doi
+    value: 10.5281/zenodo.25585010
+    description: Version 0.4.0
   - type: doi
     value: 10.5281/zenodo.25391710
     description: Version 0.3.2

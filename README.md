@@ -47,12 +47,6 @@ cargo install cpgisle                 # from crates.io (Rust ≥ 1.85)
 conda install -c bioconda cpgisle     # Bioconda
 ```
 
-> **Note:** the Bioconda package of version 0.3.1 is missing for Linux x86_64
-> (`linux-64`); its upload failed. It is available for Linux aarch64 and
-> macOS (x86_64, arm64), and Linux x86_64 will be included from the next
-> release. Until then, on Linux x86_64 use `cargo install` or a prebuilt
-> binary.
-
 Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, arm64) and
 Windows (x86_64) are attached to each
 [GitHub release](https://github.com/bx-dojo/cpgisle/releases). To build from
