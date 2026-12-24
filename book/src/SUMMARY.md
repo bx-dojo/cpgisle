@@ -21,6 +21,7 @@
 - [Chunking](docs/validation/chunking_m6.md)
 - [Hidden Markov model](docs/validation/hmm_m7.md)
 - [Quality measures](docs/validation/measures_m10.md)
+- [Filter on the copy number](docs/validation/kmer_filter_m11.md)
 
 ---
 

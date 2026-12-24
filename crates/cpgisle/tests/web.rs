@@ -192,3 +192,16 @@ fn measures() {
         "annotate --islands islands.bed --genome genome.fa.gz --measures kmer,flank --shores -f tsv -o a.tsv",
     );
 }
+
+#[test]
+fn max_kmer_copies() {
+    for cmd in [
+        "detect ucsc --max-kmer-copies 2.5 -o f.bed genome.fa planted.fa multi.fa",
+        "detect ucsc --max-kmer-copies 1.5 --kmer-exclude-regex ^g1$ --shores --shelves --open-sea --cluster-gap 3000 --measures kmer,flank -f tsv -o f.tsv genome.fa planted.fa",
+        "detect hmm --max-kmer-copies 1 --kmer-exclude-regex ^g1$ --mask soft --shores --prefix p -f json genome.2bit",
+        "detect ggf --max-kmer-copies 2 --contigs g1,g3 --open-sea -f gff3 -o f.gff3 genome.fa",
+        "annotate --islands islands.bed --genome genome.fa.gz --max-kmer-copies 1 --shores -f tsv -o a.tsv",
+    ] {
+        same_output(cmd);
+    }
+}

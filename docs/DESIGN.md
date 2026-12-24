@@ -301,14 +301,34 @@ statistics columns are `.`.
 ### 7.5 Island measures (M10; decisions 2026-12-22)
 `--measures kmer,flank` adds up to two columns to the reported islands; the
 definitions are in ALGORITHMS §8. Off by default, and output without the option
-is unchanged. The measures never change which islands are reported, and there is
-no filter option: copy numbers are known only after the second pass (§8.6), so
-a filter would have to run before flanks and clusters are made. Filtering the
-TSV column and passing the result to `annotate` does the same.
+is unchanged. `--measures` never changes which islands are reported; only the
+filter below does.
 
 - `flank` (`flank_contrast`) is computed with the island statistics, from the
   resident contig.
 - `kmer` (`kmer_copies`) needs the whole input: §8.6.
+
+**Filter (M11; decisions 2026-12-23, replacing "no filter option" of
+2026-12-22).** `--max-kmer-copies N` keeps the islands with `kmer_copies <= N`,
+for `detect` and `annotate --genome`. `N` is a decimal number, at least 0.
+
+- Off by default, with no default or automatic cut-off: the detectors stay the
+  published methods.
+- Order: detect, merge (§7.2), copy numbers, filter, then flanks, open sea and
+  clusters from the islands that are left, then IDs (so they have no gaps). The
+  result equals filtering the TSV column and passing the islands to `annotate`,
+  except that scores and p-values are kept.
+- Islands without a copy number are dropped.
+- It works without `--measures kmer`: the copy numbers are computed, but the
+  column is written only if `--measures` asks for it. The filter therefore also
+  works with plain `bed` and `ucsc`.
+- `--kmer-exclude-regex` applies, and standard input is a usage error, as for
+  `--measures kmer`.
+- The number of islands dropped, and how many of them had no copy number, is
+  logged at the default level.
+- The score track of `detect hmm --track` is not filtered.
+- There is no filter on `flank_contrast`: its direction differs between
+  organisms (ALGORITHMS §8.2).
 
 ---
 
@@ -421,13 +441,12 @@ default chunk size and have no option (performance only).
 - Tests run every end-to-end fixture with `--threads 1` and `--threads 8` and
   compare bytes.
 
-### 8.6 K-mer pass (`--measures kmer`; M10)
+### 8.6 K-mer pass (`--measures kmer`, `--max-kmer-copies`; M10, M11)
 The counts cover the whole input, so the input is read twice and the features
 are held until the end:
 
 1. **First pass**: as §8.1/§8.2, but the collector keeps each contig's
-   features (IDs already assigned) and the bases of its islands instead of
-   writing them. Reading does not stop when every `--contigs` name was seen,
+   features and the bases of its islands instead of writing them. Reading does not stop when every `--contigs` name was seen,
    because `k` depends on the length of everything counted.
 2. **Table**: the distinct canonical k-mers of the islands, as a sorted array
    of mixed (bijectively hashed) 64-bit codes with a bucket index over their
@@ -438,7 +457,14 @@ are held until the end:
    commute, so the counts do not depend on `--threads` or `--chunk-size`).
    K-mers are looked up in blocks, first the bitmap for the whole block, then
    the table for those left, so that the memory accesses overlap.
-4. The medians are filled in and everything is written.
+4. The medians are filled in, IDs are assigned in output order and everything is
+   written.
+
+With `--max-kmer-copies` the first pass detects and merges only. After the
+medians, the filter drops islands, and if flanks, open sea or clusters are
+requested, a **third pass** reads the selected contigs again (masked as in the
+first pass) and adds them, with statistics from `IslandStats::compute` like
+every other feature (invariant 4). Without such features there is no third pass.
 
 Standard input cannot be read twice, so it is a usage error, as in §8.3. The
 header is written at the start, but features only after the second pass: after
@@ -741,6 +767,7 @@ Annotation
 Measures              (detect, annotate --genome; §7.5)
       --measures <kmer,flank>        extra island columns        [default: none]
       --kmer-exclude-regex <RE>      sequences left out of the k-mer counts
+      --max-kmer-copies <N>          keep islands with kmer_copies <= N  [default: off]
 Output
   -f, --format <bed|ucsc|tsv|gff3|json|ndjson>  [default: bed]
   -o, --output <PATH|->  --prefix <PREFIX>  --bed-extra  --no-header  --track-line
