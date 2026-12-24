@@ -236,8 +236,9 @@ spacing, CpG_MI, and a shuffled-genome null model. Spec: ALGORITHMS §8, DESIGN
 **Acceptance:** `kmer_copies` equal and `flank_contrast` equal to the printed
 precision of the prototype for every hg38 `ucsc` island on the primary
 chromosomes; default output unchanged; documentation and benchmarks committed.
-**Met 2026-12-23** (before review): both measures equal the prototype's for all
+**Met 2026-12-23**: both measures equal the prototype's for all
 718 635 primary-chromosome islands of the five detectors
 (`docs/validation/measures_m10.md`); hg38 `ucsc` at 16 threads takes 14 s with
-the k-mer copy number and 1.5 s without (BENCHMARKS M10). To be released in the
-next version, then checked against the prototype by cpgisle-analyses.
+the k-mer copy number and 1.5 s without (BENCHMARKS M10). Released in
+**0.4.0** (`release/0.4.0`), to be checked against the prototype by
+cpgisle-analyses.

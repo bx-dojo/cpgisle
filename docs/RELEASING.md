@@ -38,7 +38,12 @@ git push -u origin "release/$v"
 This runs `ci.yml` (Linux x86_64: fmt, clippy, tests, MSRV),
 `platforms.yml` (tests on Linux aarch64, macOS arm64 and Windows; x86_64
 macOS cross-built) and the build matrix of `release.yml` (all five release
-binaries, no GitHub release). Fix failures on the release branch.
+binaries, no GitHub release; one job builds both macOS binaries). Fix failures
+on the release branch.
+
+A macOS job that is cancelled after about 15 minutes with no steps run got no
+runner from GitHub. Nothing is wrong with the build: run it again later
+(`gh run rerun <id> --failed`).
 
 ## 3. Merge and tag (maintainer)
 
