@@ -263,6 +263,6 @@ filter on `flank_contrast`. For the version after 0.4.0. Spec: DESIGN §7.5,
 **Acceptance:** on hg38 the kept islands equal the reference counts for all five
 detectors; with shores, shelves, open sea and clusters the features equal those
 of the recipe in USAGE; default output unchanged.
-**Met 2026-12-23** (before review): all fifteen reference counts and all features
+**Met 2026-12-23**: all fifteen reference counts and all features
 agree (`docs/validation/kmer_filter_m11.md`); hg38 `ucsc` at 16 threads takes
 15 s, about 1 s more with shores and shelves (BENCHMARKS M11).
