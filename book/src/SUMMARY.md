@@ -8,6 +8,7 @@
 - [Web app](web.md)
 - [Algorithms](docs/ALGORITHMS.md)
 - [Benchmarks](docs/BENCHMARKS.md)
+- [Comparisons](comparisons.md)
 - [Citing](citing.md)
 
 # Validation
@@ -19,6 +20,7 @@
 - [Formats and profile](docs/validation/formats_m5.md)
 - [Chunking](docs/validation/chunking_m6.md)
 - [Hidden Markov model](docs/validation/hmm_m7.md)
+- [Quality measures](docs/validation/measures_m10.md)
 
 ---
 

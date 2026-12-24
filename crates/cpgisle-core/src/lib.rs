@@ -13,6 +13,7 @@ pub mod chunk;
 pub mod detect;
 pub mod error;
 pub mod interval;
+pub mod measures;
 pub mod pipeline;
 pub mod profile;
 pub mod region;

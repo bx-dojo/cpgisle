@@ -1762,3 +1762,305 @@ fn hmm_errors() {
         .assert()
         .code(2);
 }
+
+// ------------------------------------------------- island measures (M10)
+
+/// Sequences of a FASTA file, uppercased.
+fn read_fasta(path: &std::path::Path) -> Vec<(String, Vec<u8>)> {
+    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
+    for line in fs::read_to_string(path).unwrap().lines() {
+        if let Some(name) = line.strip_prefix('>') {
+            let name = name.split_whitespace().next().unwrap_or("").to_owned();
+            out.push((name, Vec::new()));
+        } else {
+            out.last_mut()
+                .unwrap()
+                .1
+                .extend(line.trim().to_ascii_uppercase().bytes());
+        }
+    }
+    out
+}
+
+/// The canonical k-mers of `s`, straight from the definition.
+fn canonical_kmers(s: &[u8], k: usize) -> Vec<Vec<u8>> {
+    s.windows(k)
+        .filter(|w| w.iter().all(|b| b"ACGT".contains(b)))
+        .map(|w| {
+            let rc: Vec<u8> = w
+                .iter()
+                .rev()
+                .map(|b| match b {
+                    b'A' => b'T',
+                    b'C' => b'G',
+                    b'G' => b'C',
+                    _ => b'A',
+                })
+                .collect();
+            w.to_vec().min(rc)
+        })
+        .collect()
+}
+
+/// Check the `kmer_copies` column of a TSV against a recount over `counted`;
+/// returns the number of islands with a value.
+fn check_kmer_copies(tsv: &str, all: &[(String, Vec<u8>)], counted: &[(String, Vec<u8>)]) -> usize {
+    let len: usize = counted.iter().map(|(_, s)| s.len()).sum();
+    let k = (1..32).find(|&k| 4usize.pow(k) >= len).unwrap() as usize;
+    let mut counts = std::collections::HashMap::<Vec<u8>, u32>::new();
+    for (_, s) in counted {
+        for w in canonical_kmers(s, k) {
+            *counts.entry(w).or_default() += 1;
+        }
+    }
+    let mut checked = 0;
+    let mut lines = tsv.lines().filter(|l| !l.starts_with("##"));
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let column = header.iter().position(|c| *c == "kmer_copies").unwrap();
+    for line in lines {
+        let f: Vec<&str> = line.split('\t').collect();
+        if f[4] != "island" {
+            assert_eq!(f[column], ".", "{line}");
+            continue;
+        }
+        let seq = &all.iter().find(|(n, _)| n == f[0]).unwrap().1;
+        let island = &seq[f[1].parse().unwrap()..f[2].parse().unwrap()];
+        let mut v: Vec<f64> = canonical_kmers(island, k)
+            .iter()
+            .map(|w| f64::from(counts.get(w).copied().unwrap_or(0)))
+            .collect();
+        v.sort_by(f64::total_cmp);
+        let want = f64::midpoint(v[(v.len() - 1) / 2], v[v.len() / 2]);
+        assert_eq!(f[column], want.to_string(), "{line}");
+        checked += 1;
+    }
+    checked
+}
+
+const BOTH_MEASURES: [&str; 4] = ["-f", "tsv", "--measures", "kmer,flank"];
+
+#[test]
+fn measures_match_a_recount_and_leave_the_rest_unchanged() {
+    let genome = read_fasta(&fixture("genome.fa"));
+    let mut args = BOTH_MEASURES.to_vec();
+    args.extend(["--shores", "--cluster-gap", "5000", "--no-header"]);
+    let out = detect(&["genome.fa"], &args);
+    assert!(check_kmer_copies(&out, &genome, &genome) >= 2, "{out}");
+    // The order of the list does not matter, and the other columns are those
+    // of a run without measures.
+    args[3] = "flank,kmer";
+    assert_eq!(detect(&["genome.fa"], &args), out);
+    args.drain(2..4);
+    let plain = detect(&["genome.fa"], &args);
+    let cut: String = out
+        .lines()
+        .map(|l| l.rsplitn(3, '\t').last().unwrap().to_owned() + "\n")
+        .collect();
+    assert_eq!(cut, plain);
+    assert!(
+        out.starts_with('#')
+            && out
+                .lines()
+                .next()
+                .unwrap()
+                .ends_with("\talgorithm\tkmer_copies\tflank_contrast")
+    );
+}
+
+#[test]
+fn kmer_counts_cover_the_whole_input() {
+    let genome = read_fasta(&fixture("genome.fa"));
+    // Selecting contigs, or masking, changes the islands but not the counts;
+    // the indexed and the streamed file agree.
+    for selection in [
+        &["--contigs", "g1"][..],
+        &["--exclude-regex", "^g1$"],
+        &["--min-contig-length", "2600"],
+        &["--mask", "soft"],
+    ] {
+        let args = [&BOTH_MEASURES[..], selection, &["--no-header"]].concat();
+        let out = detect(&["genome.fa"], &args);
+        assert!(
+            check_kmer_copies(&out, &genome, &genome) >= 1,
+            "{selection:?}\n{out}"
+        );
+        assert_eq!(detect(&["genome.fa.bz2"], &args), out, "{selection:?}");
+        assert_eq!(detect(&["genome.2bit"], &args), out, "{selection:?}");
+    }
+    // Except the sequences left out by name, whose own islands remain.
+    let args = [&BOTH_MEASURES[..], &["--kmer-exclude-regex", "^g1$"]].concat();
+    let out = detect(&["genome.fa"], &args);
+    let counted: Vec<_> = genome.iter().filter(|(n, _)| n != "g1").cloned().collect();
+    assert!(check_kmer_copies(&out, &genome, &counted) >= 2);
+    assert!(out.lines().any(|l| l.starts_with("g1\t")), "{out}");
+    let header = out.lines().next().unwrap();
+    assert!(
+        header.contains(" measures=kmer,flank kmer_exclude_regex=^g1$ "),
+        "{header}"
+    );
+}
+
+#[test]
+fn measures_are_identical_across_threads_and_chunk_sizes() {
+    let file = many_contigs_fasta();
+    for algorithm in ["ucsc", "ggf", "hmm"] {
+        let run = |extra: &[&str]| {
+            detect_path_with(
+                algorithm,
+                file.path(),
+                &[&BOTH_MEASURES[..], extra].concat(),
+            )
+        };
+        let want = run(&["--threads", "1"]);
+        assert!(want.lines().count() > 3, "{algorithm}: {want}");
+        for extra in [
+            &["--threads", "8"][..],
+            &["--threads", "8", "--chunk-size", "100"],
+            &["--threads", "3", "--chunk-size", "7"],
+            &["--threads", "1", "--chunk-size", "0"],
+        ] {
+            assert_eq!(run(extra), want, "{algorithm} {extra:?}");
+        }
+    }
+}
+
+#[test]
+fn annotate_measures_equal_detect_measures() {
+    let bed = temp_file(&detect(&["genome.fa"], &[]));
+    let args = [&BOTH_MEASURES[..], &["--no-header"]].concat();
+    let from_detect = detect(&["genome.fa"], &args);
+    let genome = fixture("genome.fa");
+    let mut a = vec![
+        "--islands",
+        bed.path().to_str().unwrap(),
+        "--genome",
+        genome.to_str().unwrap(),
+    ];
+    a.extend(&args);
+    let last_two = |s: &str| -> Vec<String> {
+        s.lines()
+            .map(|l| {
+                let f: Vec<&str> = l.split('\t').collect();
+                [f[0], f[1], f[2], f[f.len() - 2], f[f.len() - 1]].join("\t")
+            })
+            .collect()
+    };
+    let from_annotate = annotate(&a);
+    assert_eq!(last_two(&from_annotate), last_two(&from_detect));
+    assert!(from_annotate.lines().count() > 2);
+}
+
+#[test]
+fn measures_usage_errors() {
+    let genome = fixture("genome.fa");
+    let genome = genome.to_str().unwrap();
+    let bed = temp_file("g1\t100\t600\n");
+    let bed = bed.path().to_str().unwrap();
+    let sizes = fixture("genome.fa.fai");
+    let sizes = sizes.to_str().unwrap();
+    for (args, message) in [
+        (
+            vec!["detect", "ucsc", "--measures", "flank", genome],
+            "--measures adds columns",
+        ),
+        (
+            vec![
+                "detect",
+                "ucsc",
+                "--measures",
+                "flank",
+                "-f",
+                "ucsc",
+                genome,
+            ],
+            "--measures adds columns",
+        ),
+        (
+            vec!["detect", "ucsc", "--measures", "kmer", "-f", "tsv", "-"],
+            "reads the sequence twice",
+        ),
+        (
+            vec!["detect", "ucsc", "--measures", "dust", "-f", "tsv", genome],
+            "invalid value 'dust'",
+        ),
+        (
+            vec![
+                "detect",
+                "ucsc",
+                "--measures",
+                "flank",
+                "--kmer-exclude-regex",
+                "x",
+                "-f",
+                "tsv",
+                genome,
+            ],
+            "only applies with --measures kmer",
+        ),
+        (
+            vec![
+                "detect",
+                "ucsc",
+                "--measures",
+                "kmer",
+                "--kmer-exclude-regex",
+                "(",
+                "-f",
+                "tsv",
+                genome,
+            ],
+            "invalid --kmer-exclude-regex",
+        ),
+        (
+            vec![
+                "annotate",
+                "--islands",
+                bed,
+                "--chrom-sizes",
+                sizes,
+                "--measures",
+                "flank",
+                "-f",
+                "tsv",
+            ],
+            "use --genome",
+        ),
+        (
+            vec![
+                "annotate",
+                "--islands",
+                bed,
+                "--genome",
+                "-",
+                "--measures",
+                "kmer",
+                "-f",
+                "tsv",
+            ],
+            "reads the sequence twice",
+        ),
+    ] {
+        cpgisle()
+            .args(&args)
+            .assert()
+            .code(2)
+            .stderr(predicate::str::contains(message));
+    }
+}
+
+/// The flank contrast alone needs one pass, so stdin works; `--bed-extra`
+/// has room for the column.
+#[test]
+fn flank_contrast_works_on_stdin_and_in_bed_extra() {
+    let out = cpgisle()
+        .args(["detect", "ucsc", "--measures", "flank", "--bed-extra", "-"])
+        .write_stdin(fs::read(fixture("genome.fa")).unwrap())
+        .assert()
+        .success();
+    let out = String::from_utf8(out.get_output().stdout.clone()).unwrap();
+    assert_eq!(
+        out.lines().next().unwrap().split('\t').count(),
+        6 + 8 + 1,
+        "{out}"
+    );
+}

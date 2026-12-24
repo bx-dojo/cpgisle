@@ -15,6 +15,7 @@ use cpgisle_core::detect::ucsc::{SegmentMode, UcscDetector, UcscParams};
 use cpgisle_core::detect::window::{
     Comparison, Criteria, GgfDetector, GgfParams, TakaiJonesDetector, TakaiJonesParams,
 };
+use cpgisle_core::measures::MeasureSet;
 use cpgisle_core::pipeline::PipelineOptions;
 use cpgisle_core::profile::{Metric, ProfileParams};
 use cpgisle_core::region::FeatureKind;
@@ -26,7 +27,8 @@ use regex::Regex;
 
 use crate::cli::{
     self, AnnotateArgs, AnnotationOpts, CpgclusterArgs, DetectAlgorithm, GgfArgs, HmmArgs,
-    HmmFitArgs, OutputOpts, ProfileArgs, SequenceOpts, StatsArgs, TakaiJonesArgs, UcscArgs,
+    HmmFitArgs, MeasureOpts, OutputOpts, ProfileArgs, SequenceOpts, StatsArgs, TakaiJonesArgs,
+    UcscArgs,
 };
 
 /// Default `--chunk-size` (DESIGN §8.4, §11); also used by `stats` and
@@ -271,6 +273,8 @@ pub struct RunConfig {
     pub algorithm: AlgorithmParams,
     /// Statistics formula, merging, flanks and clusters.
     pub pipeline: PipelineOptions,
+    /// Sequences left out of the k-mer counts (`--kmer-exclude-regex`).
+    pub kmer_exclude: Option<Regex>,
     /// Output settings.
     pub output: OutputConfig,
     /// Score track output (`detect hmm --track`).
@@ -304,7 +308,13 @@ impl RunConfig {
             .map_err(|e| UsageError::invalid(e.to_string()))?;
         let s = &c.sequence;
         check_stdin(&c.inputs)?;
-        let pipeline = pipeline_options(&c.annotation, formula, true, c.performance.chunk_size)?;
+        let mut pipeline =
+            pipeline_options(&c.annotation, formula, true, c.performance.chunk_size)?;
+        let kmer_exclude;
+        (pipeline.measures, kmer_exclude) = measures(&c.measures, &c.output)?;
+        if pipeline.measures.kmer_copies {
+            check_rereadable(&c.inputs)?;
+        }
         let track = match alg {
             DetectAlgorithm::Hmm(a) => a.hmm.track.as_ref().map(|p| TrackOutput {
                 path: output_path(Some(p)),
@@ -333,6 +343,7 @@ impl RunConfig {
             selection: contig_selection(s)?,
             algorithm,
             pipeline,
+            kmer_exclude,
             output,
             track,
             threads: c.performance.threads,
@@ -355,6 +366,7 @@ impl RunConfig {
             self.algorithm.describe()
         );
         describe_annotation(&mut s, &self.pipeline);
+        describe_measures(&mut s, self.pipeline.measures, self.kmer_exclude.as_ref());
         describe_inputs(&mut s, self.pipeline.formula, self.mask, &self.inputs);
         describe_selection(&mut s, &self.selection);
         s
@@ -388,6 +400,8 @@ pub struct AnnotateConfig {
     pub selection: ContigSelection,
     /// Statistics formula, merging, flanks and clusters.
     pub pipeline: PipelineOptions,
+    /// Sequences left out of the k-mer counts (`--kmer-exclude-regex`).
+    pub kmer_exclude: Option<Regex>,
     /// Output settings.
     pub output: OutputConfig,
     /// Worker threads (0 = all logical cores).
@@ -430,13 +444,27 @@ impl AnnotateConfig {
             (None, None) => unreachable!("clap requires --genome or --chrom-sizes"),
         };
         let formula = obs_exp_formula(a.statistics.obs_exp_formula);
-        let pipeline = pipeline_options(&a.annotation, formula, false, DEFAULT_CHUNK_SIZE)?;
+        let mut pipeline = pipeline_options(&a.annotation, formula, false, DEFAULT_CHUNK_SIZE)?;
+        let kmer_exclude;
+        (pipeline.measures, kmer_exclude) = measures(&a.measures, &a.output)?;
+        match &reference {
+            Reference::Genome { path, .. } if pipeline.measures.kmer_copies => {
+                check_rereadable(std::slice::from_ref(path))?;
+            }
+            Reference::ChromSizes(_) if pipeline.measures.any() => {
+                return Err(UsageError::conflict(
+                    "--measures needs the sequence; use --genome",
+                ));
+            }
+            _ => {}
+        }
         let output = output_config(&a.output, &pipeline, "annotate", false)?;
         let mut cfg = Self {
             islands: a.islands.clone(),
             reference,
             selection: contig_selection(s)?,
             pipeline,
+            kmer_exclude,
             output,
             threads: a.threads,
             progress: false,
@@ -455,6 +483,7 @@ impl AnnotateConfig {
             basename(&self.islands)
         );
         describe_annotation(&mut s, &self.pipeline);
+        describe_measures(&mut s, self.pipeline.measures, self.kmer_exclude.as_ref());
         match &self.reference {
             Reference::Genome { path, mask, .. } => {
                 describe_inputs(
@@ -845,6 +874,20 @@ fn describe_annotation(s: &mut String, p: &PipelineOptions) {
     }
 }
 
+/// Provenance: island measures.
+fn describe_measures(s: &mut String, set: MeasureSet, kmer_exclude: Option<&Regex>) {
+    let names: Vec<&str> = [(set.kmer_copies, "kmer"), (set.flank_contrast, "flank")]
+        .into_iter()
+        .filter_map(|(on, name)| on.then_some(name))
+        .collect();
+    if !names.is_empty() {
+        let _ = write!(s, " measures={}", names.join(","));
+    }
+    if let Some(re) = kmer_exclude {
+        let _ = write!(s, " kmer_exclude_regex={}", re.as_str());
+    }
+}
+
 /// Provenance: statistics, masking and inputs.
 fn describe_inputs(s: &mut String, formula: ObsExpFormula, mask: MaskPolicy, inputs: &[PathBuf]) {
     let _ = write!(
@@ -908,16 +951,53 @@ fn basename(p: &Path) -> String {
     )
 }
 
+/// Compile the regular expression of `option`.
+fn regex(option: &str, re: Option<&str>) -> Result<Option<Regex>, UsageError> {
+    re.map(|re| Regex::new(re).map_err(|e| UsageError::invalid(format!("invalid {option}: {e}"))))
+        .transpose()
+}
+
+/// `--measures` and `--kmer-exclude-regex`.
+fn measures(m: &MeasureOpts, o: &OutputOpts) -> Result<(MeasureSet, Option<Regex>), UsageError> {
+    let set = MeasureSet {
+        kmer_copies: m.measures.contains(&cli::Measure::Kmer),
+        flank_contrast: m.measures.contains(&cli::Measure::Flank),
+    };
+    let fixed_columns = match o.format {
+        cli::OutputFormat::Bed => !o.bed_extra,
+        cli::OutputFormat::Ucsc => true,
+        _ => false,
+    };
+    if set.any() && fixed_columns {
+        return Err(UsageError::conflict(
+            "--measures adds columns, which this format does not have; use -f tsv, gff3, json \
+             or ndjson, or -f bed with --bed-extra",
+        ));
+    }
+    if m.kmer_exclude_regex.is_some() && !set.kmer_copies {
+        return Err(UsageError::conflict(
+            "--kmer-exclude-regex only applies with --measures kmer",
+        ));
+    }
+    let exclude = regex("--kmer-exclude-regex", m.kmer_exclude_regex.as_deref())?;
+    Ok((set, exclude))
+}
+
+/// The k-mer pass reads the sequence twice (DESIGN §8.6).
+fn check_rereadable(inputs: &[PathBuf]) -> Result<(), UsageError> {
+    if inputs.iter().any(|p| p.as_os_str() == "-") {
+        return Err(UsageError::conflict(
+            "--measures kmer reads the sequence twice, which standard input does not allow; \
+             use a file",
+        ));
+    }
+    Ok(())
+}
+
 /// Contig selection options; the regular expression is compiled here so a
 /// bad pattern is a usage error.
 fn contig_selection(s: &SequenceOpts) -> Result<ContigSelection, UsageError> {
-    let exclude = s
-        .exclude_regex
-        .as_deref()
-        .map(|re| {
-            Regex::new(re).map_err(|e| UsageError::invalid(format!("invalid --exclude-regex: {e}")))
-        })
-        .transpose()?;
+    let exclude = regex("--exclude-regex", s.exclude_regex.as_deref())?;
     let names = s.contigs.as_ref().map(|list| {
         list.iter()
             .map(|n| n.trim().to_owned())
@@ -980,6 +1060,7 @@ fn pipeline_options(
             gap,
             min_members: an.cluster_min_members,
         }),
+        measures: MeasureSet::default(),
         chunk_size,
     })
 }
@@ -1038,6 +1119,7 @@ fn output_config(
             bed_extra: o.bed_extra,
             provenance: None,
             track_line: None,
+            measures: pipeline.measures,
         },
         kinds,
         track_label: (o.track_line && format == OutputFormat::Bed).then(|| label.to_owned()),

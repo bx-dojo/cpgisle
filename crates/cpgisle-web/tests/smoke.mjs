@@ -53,6 +53,7 @@ const cases = [
   'detect cpgcluster --stats-scope genome -f json -o d.json genome.fa.bz2 multi.fa',
   'detect hmm --decode posterior --track t.bedGraph.gz -f tsv -o e.tsv hoxa.fa.gz',
   'detect ucsc --shores --open-sea --cluster-gap 5000 --prefix p -f ndjson genome.fa.gz',
+  'detect ucsc --measures kmer,flank -f json -o m.json hoxa.fa.gz genome.2bit',
 ];
 
 let failed = 0;

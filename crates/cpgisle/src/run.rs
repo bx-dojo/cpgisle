@@ -23,12 +23,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, anyhow, bail};
 use cpgisle_core::detect::hmm::{HmmCounts, HmmModel, count_labelled};
 use cpgisle_core::detect::{Detector, RawIsland};
+use cpgisle_core::measures::IslandBases;
 use cpgisle_core::pipeline::{
     ContigResult, PipelineOptions, Target, annotate_contig, process_contig,
 };
 use cpgisle_core::profile::profile_chunked;
 use cpgisle_core::region::IdAssigner;
-use cpgisle_core::seq::{ContigView, NormalizeReport};
+use cpgisle_core::seq::{ContigView, MaskPolicy, NormalizeReport};
 use cpgisle_core::stats::{CompositionSummary, ContigStats, GenomeStats};
 use cpgisle_io::hmm_params::{format_params, read_params};
 use cpgisle_io::input::bed::{IslandBed, read_chrom_sizes, read_islands};
@@ -40,14 +41,16 @@ use cpgisle_io::output::{
 };
 use crossbeam_channel::Receiver;
 use indicatif::ProgressBar;
+use regex::Regex;
 use tracing::{debug, info, warn};
 
 use crate::feed::{Event, Inputs, Work, produce, resolve_selection};
 use crate::progress;
 use cpgisle::config::{
-    AnnotateConfig, FitMethod, HmmFitConfig, OutputConfig, OutputTarget, ProfileConfig,
-    ProfileOutput, Reference, RunConfig, StatsConfig, TrackOutput,
+    AnnotateConfig, ContigSelection, FitMethod, HmmFitConfig, OutputConfig, OutputTarget,
+    ProfileConfig, ProfileOutput, Reference, RunConfig, StatsConfig, TrackOutput,
 };
+use cpgisle::held::{Held, HeldContig, kmer_message};
 use cpgisle::report::{Level, Summary, check_bounds, check_overlaps, name_list};
 use cpgisle::select::Selection;
 
@@ -57,13 +60,15 @@ use cpgisle::select::Selection;
 /// On unreadable or malformed input, duplicate contig names, or write failure.
 pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
     let mut detector = cfg.algorithm.with_model_file()?.detector()?;
-    let selection = resolve_selection(&cfg.selection)?;
+    let kmer = cfg.pipeline.measures.kmer_copies;
+    let selection = island_selection(&cfg.selection, kmer, cfg.kmer_exclude.as_ref())?;
     let pool = worker_pool(cfg.threads)?;
     let src = Inputs {
         paths: &cfg.inputs,
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.pipeline.chunk_size,
+        keep_original: kmer && cfg.mask == MaskPolicy::SoftToN,
     };
     if detector.needs_genome_stats() {
         let stats = genome_stats(&src, &selection, &pool)?;
@@ -80,11 +85,27 @@ pub fn detect(cfg: &RunConfig) -> anyhow::Result<()> {
         selection: &selection,
         source: IslandSource::Detect(detector.as_ref()),
         opts: cfg.pipeline,
+        kmer_exclude: cfg.kmer_exclude.as_ref(),
         output: &cfg.output,
         track: cfg.track.as_ref(),
         progress: cfg.progress,
     };
     run_contigs(&job, &pool)
+}
+
+/// The contigs islands are reported on; with `kmer`, the length of everything
+/// whose k-mers will be counted is measured on the way.
+fn island_selection(
+    sel: &ContigSelection,
+    kmer: bool,
+    exclude: Option<&Regex>,
+) -> anyhow::Result<Selection> {
+    let selection = resolve_selection(sel)?;
+    Ok(if kmer {
+        selection.measuring_counted(exclude)
+    } else {
+        selection
+    })
 }
 
 /// Run `annotate`: flanks, merging and clusters for the islands of a BED
@@ -118,7 +139,8 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
             (name.clone(), raw)
         })
         .collect();
-    let selection = resolve_selection(&cfg.selection)?;
+    let kmer = cfg.pipeline.measures.kmer_copies;
+    let selection = island_selection(&cfg.selection, kmer, cfg.kmer_exclude.as_ref())?;
     match &cfg.reference {
         Reference::Genome { path, format, mask } => {
             let paths = [path.clone()];
@@ -127,6 +149,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
                 format: *format,
                 mask: *mask,
                 chunk_size: cfg.pipeline.chunk_size,
+                keep_original: kmer && *mask == MaskPolicy::SoftToN,
             };
             let job = Job {
                 src: &src,
@@ -136,6 +159,7 @@ pub fn annotate(cfg: &AnnotateConfig) -> anyhow::Result<()> {
                     contigs: &bed.order,
                 },
                 opts: cfg.pipeline,
+                kmer_exclude: cfg.kmer_exclude.as_ref(),
                 output: &cfg.output,
                 track: None,
                 progress: cfg.progress,
@@ -162,6 +186,7 @@ pub fn hmm_fit(cfg: &HmmFitConfig) -> anyhow::Result<()> {
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.chunk_size,
+        keep_original: false,
     };
     let mut comments = vec![cfg.describe()];
     let model = match &cfg.method {
@@ -323,6 +348,7 @@ fn map_contigs<T: Send>(
                 skipped,
                 missing,
                 absent,
+                ..
             } => {
                 if !absent.is_empty() {
                     bail!("islands on {} not in the genome", name_list(&absent));
@@ -439,6 +465,8 @@ struct Job<'a> {
     selection: &'a Selection,
     source: IslandSource<'a>,
     opts: PipelineOptions,
+    /// Sequences left out of the k-mer counts (`--kmer-exclude-regex`).
+    kmer_exclude: Option<&'a Regex>,
     output: &'a OutputConfig,
     /// Score track output (`detect hmm --track`).
     track: Option<&'a TrackOutput>,
@@ -474,6 +502,7 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
         IslandSource::Detect(_) => &[],
     };
     let process = |work: Work| worker.process(work);
+    let mut held = job.opts.measures.kmer_copies.then(Held::default);
 
     let summary = std::thread::scope(|s| {
         let cancel = &cancel;
@@ -481,23 +510,62 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
         s.spawn(move || {
             produce(src, selection, required, pool, &event_tx, cancel, &process);
         });
-        let summary = collect(&event_rx, writer.as_mut(), track.as_deref_mut(), bar);
+        let summary = collect(
+            &event_rx,
+            writer.as_mut(),
+            held.as_mut(),
+            track.as_deref_mut(),
+            bar,
+        );
         if summary.is_err() {
             cancel.store(true, Ordering::Relaxed);
         }
         drop(event_rx);
         summary
     });
+    let counted = match (&summary, held) {
+        (Ok(_), Some(held)) => {
+            if let Some(bar) = bar {
+                bar.set_message("counting k-mers (second pass)");
+            }
+            write_with_copies(held, job, pool, writer.as_mut())
+        }
+        _ => Ok(()),
+    };
     if let Some(bar) = bar {
         bar.finish_and_clear();
     }
     let summary = summary?;
+    counted?;
     writer.finish().context("writing output")?;
     if let Some(mut t) = track {
         t.flush().context("writing the track")?;
     }
     log_summary(&summary);
     Ok(())
+}
+
+/// The second pass of `--measures kmer` (DESIGN §8.6): count the k-mers of
+/// the held islands in the whole input, unmasked, then write the features.
+fn write_with_copies(
+    mut held: Held,
+    job: &Job,
+    pool: &rayon::ThreadPool,
+    writer: &mut dyn FeatureWriter,
+) -> anyhow::Result<()> {
+    let table = pool.install(|| held.table())?;
+    let src = Inputs {
+        mask: MaskPolicy::Ignore,
+        keep_original: false,
+        ..*job.src
+    };
+    let chunk_size = src.chunk_size;
+    let count = |work: Work| Ok(table.count(&work.contig().seq, chunk_size));
+    let counted = pre_pass(&src, &Selection::counted(job.kmer_exclude), pool, &count)
+        .context("counting k-mers")?;
+    info!("{}", kmer_message(&table, counted.iter().sum()));
+    pool.install(|| held.fill(&table));
+    held.write(writer)
 }
 
 /// Run `stats`: the composition of every selected contig, in input order,
@@ -513,6 +581,7 @@ pub fn stats(cfg: &StatsConfig) -> anyhow::Result<()> {
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.chunk_size,
+        keep_original: false,
     };
     let stats = genome_stats(&src, &selection, &pool)?;
     if let Some((names, _)) = &selection.names {
@@ -567,6 +636,7 @@ pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
         format: cfg.input_format,
         mask: cfg.mask,
         chunk_size: cfg.chunk_size,
+        keep_original: false,
     };
     // One renderer per output file; workers render every contig for each.
     let threads = pool.current_num_threads();
@@ -736,9 +806,7 @@ fn genome_stats(
     sel: &Selection,
     pool: &rayon::ThreadPool,
 ) -> anyhow::Result<GenomeStats> {
-    let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<ContigStats>)>();
     let chunk_size = src.chunk_size;
-    let cancel = AtomicBool::new(false);
     let process = |work: Work| {
         let contig = work.contig();
         Ok(ContigStats::compute_chunked(
@@ -747,25 +815,39 @@ fn genome_stats(
             chunk_size,
         ))
     };
-    let mut events: Vec<(u64, Event<ContigStats>)> = std::thread::scope(|s| {
-        let cancel = &cancel;
-        s.spawn(move || produce(src, sel, &[], pool, &tx, cancel, &process));
-        rx.iter().collect()
-    });
-    events.sort_unstable_by_key(|(seq_no, _)| *seq_no);
-    let mut per_contig = Vec::new();
-    for (_, event) in events {
-        match event {
-            Event::Contig(c) => per_contig.push(c),
-            Event::Failed(e) => return Err(e.context("genome statistics pre-pass")),
-            Event::EmptyInput(_) | Event::ReaderDone { .. } => {}
-        }
-    }
     let mut stats = GenomeStats::default();
-    for contig in per_contig {
+    for contig in pre_pass(src, sel, pool, &process).context("genome statistics pre-pass")? {
         stats.push(contig);
     }
     Ok(stats)
+}
+
+/// Process every selected contig on the workers and return the results in
+/// input order, without the messages of the main pass (which repeats the
+/// reading, or came before).
+fn pre_pass<T: Send>(
+    src: &Inputs,
+    sel: &Selection,
+    pool: &rayon::ThreadPool,
+    process: &(dyn Fn(Work) -> anyhow::Result<T> + Sync),
+) -> anyhow::Result<Vec<T>> {
+    let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<T>)>();
+    let cancel = AtomicBool::new(false);
+    let mut events: Vec<(u64, Event<T>)> = std::thread::scope(|s| {
+        let cancel = &cancel;
+        s.spawn(move || produce(src, sel, &[], pool, &tx, cancel, process));
+        rx.iter().collect()
+    });
+    events.sort_unstable_by_key(|(seq_no, _)| *seq_no);
+    let mut out = Vec::new();
+    for (_, event) in events {
+        match event {
+            Event::Contig(c) => out.push(c),
+            Event::Failed(e) => return Err(e),
+            Event::EmptyInput(_) | Event::ReaderDone { .. } => {}
+        }
+    }
+    Ok(out)
 }
 
 struct ContigDone {
@@ -774,6 +856,8 @@ struct ContigDone {
     all_n: bool,
     report: NormalizeReport,
     result: ContigResult,
+    /// The islands' bases, for the k-mer counts (`--measures kmer`).
+    bases: Option<IslandBases>,
     /// The score track rendered as bedGraph (`--track`).
     track_text: Option<Vec<u8>>,
 }
@@ -803,7 +887,8 @@ struct Worker<'a> {
 impl Worker<'_> {
     fn process(self, work: Work) -> anyhow::Result<ContigDone> {
         let contig_idx = work.contig_idx;
-        let contig = work.contig();
+        let kmer = self.opts.measures.kmer_copies;
+        let (contig, original) = work.contig_with_original(kmer);
         let view = ContigView::whole(&contig.name, &contig.seq);
         let result = match self.source {
             IslandSource::Detect(detector) => {
@@ -834,11 +919,16 @@ impl Worker<'_> {
             }
             out
         });
+        let bases = kmer.then(|| {
+            let seq = original.as_ref().unwrap_or(&contig.seq);
+            IslandBases::new(seq, &result.features)
+        });
         Ok(ContigDone {
             all_n: contig.seq.iter().all(|&b| b == b'N'),
             len: contig.seq.len() as u64,
             report: contig.report,
             result,
+            bases,
             track_text,
             name: contig.name,
         })
@@ -855,11 +945,13 @@ fn log_summary(sum: &Summary) {
     }
 }
 
-/// Collector: handle events in reader order, assign IDs, write.
+/// Collector: handle events in reader order, assign IDs, write (or hold, if
+/// the k-mers must be counted first).
 #[allow(clippy::cast_precision_loss)] // Mb in the progress message
 fn collect(
     events: &Receiver<(u64, Event<ContigDone>)>,
     writer: &mut dyn FeatureWriter,
+    mut held: Option<&mut Held>,
     mut track: Option<&mut (dyn Write + '_)>,
     bar: Option<&ProgressBar>,
 ) -> anyhow::Result<Summary> {
@@ -879,6 +971,7 @@ fn collect(
                         all_n,
                         report,
                         result,
+                        bases,
                         track_text,
                     } = done;
                     if len == 0 {
@@ -888,14 +981,23 @@ fn collect(
                     }
                     debug!("{name}: {len} bp, {} features", result.features.len());
                     let labels = ids.assign(&result.features);
-                    writer
-                        .write_contig(&name, &result.features, &labels)
-                        .context("writing output")?;
+                    sum.add(len, &result.features);
+                    if let (Some(held), Some(bases)) = (held.as_deref_mut(), bases) {
+                        held.push(HeldContig {
+                            name: name.clone(),
+                            features: result.features,
+                            labels,
+                            bases,
+                        });
+                    } else {
+                        writer
+                            .write_contig(&name, &result.features, &labels)
+                            .context("writing output")?;
+                    }
                     if let (Some(out), Some(text)) = (track.as_deref_mut(), &track_text) {
                         out.write_all(text).context("writing the track")?;
                     }
                     sum.report.merge(&report);
-                    sum.add(len, &result.features);
                     if let Some(bar) = bar {
                         bar.set_message(format!(
                             "{} contigs, {:.1} Mb, {} islands (last: {name})",
@@ -910,7 +1012,11 @@ fn collect(
                     skipped,
                     missing,
                     absent,
+                    counted_len,
                 } => {
+                    if let Some(held) = held.as_deref_mut() {
+                        held.counted_len = counted_len;
+                    }
                     if !absent.is_empty() {
                         bail!("islands on {} not in the genome", name_list(&absent));
                     }

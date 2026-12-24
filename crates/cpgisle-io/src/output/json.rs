@@ -15,6 +15,7 @@ use std::io::{self, BufWriter, Write};
 
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels, Side};
 
+use super::fmt::{FLANK_CONTRAST, KMER_COPIES};
 use super::{FeatureWriter, WriterOptions};
 
 /// JSON or NDJSON writer.
@@ -111,6 +112,16 @@ impl<W: Write> JsonWriter<W> {
         } else {
             self.string(f.algorithm)?;
         }
+        let (m, set) = (&f.measures, self.opts.measures);
+        for (on, key, v) in [
+            (set.kmer_copies, KMER_COPIES, m.kmer_copies),
+            (set.flank_contrast, FLANK_CONTRAST, m.flank_contrast),
+        ] {
+            if on {
+                write!(self.out, ",\"{key}\":")?;
+                self.float(v)?;
+            }
+        }
         self.out.write_all(b"}")
     }
 }
@@ -164,7 +175,7 @@ impl<W: Write> FeatureWriter for JsonWriter<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testdata::render;
+    use super::super::testdata::{BOTH, render};
     use super::super::tsv::COLUMNS;
     use super::super::{OutputFormat, WriterOptions};
 
@@ -198,6 +209,22 @@ mod tests {
             let mut got = keys.clone();
             got.sort_unstable();
             assert_eq!(got, want);
+        }
+    }
+
+    #[test]
+    fn ndjson_with_measures() {
+        let out = render(
+            OutputFormat::Ndjson,
+            WriterOptions {
+                measures: BOTH,
+                ..WriterOptions::default()
+            },
+        );
+        insta::assert_snapshot!(out);
+        for line in out.lines() {
+            let v: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert_eq!(v.as_object().unwrap().len(), COLUMNS.len() + 2);
         }
     }
 

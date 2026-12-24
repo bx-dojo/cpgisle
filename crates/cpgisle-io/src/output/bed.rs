@@ -3,13 +3,14 @@
 //! `chrom start end name score strand`; `name` is the feature ID, `score` is
 //! always 0 (BED's "no score"; the statistics are in `--bed-extra` and the
 //! other formats), strand is `.`. `--bed-extra` appends
-//! `kind side parents length cpg gc_fraction obs_exp p_value`.
+//! `kind side parents length cpg gc_fraction obs_exp p_value` and the requested
+//! measures (`kmer_copies flank_contrast`).
 
 use std::io::{self, BufWriter, Write};
 
 use cpgisle_core::region::{Feature, FeatureLabels, Side};
 
-use super::fmt::{F4, Opt, PValue, Parents};
+use super::fmt::{F4, MeasureFields, Opt, PValue, Parents};
 use super::{FeatureWriter, WriterOptions};
 
 /// BED writer.
@@ -48,7 +49,7 @@ impl<W: Write> FeatureWriter for BedWriter<W> {
                 let st = f.stats.as_ref();
                 write!(
                     self.out,
-                    "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}{}",
                     f.kind.as_str(),
                     Opt(f.side.map(Side::as_str)),
                     Parents(l),
@@ -57,6 +58,7 @@ impl<W: Write> FeatureWriter for BedWriter<W> {
                     F4(st.map(|s| s.gc_fraction)),
                     F4(st.map(|s| s.obs_exp)),
                     PValue(f.p_value),
+                    MeasureFields(f, self.opts.measures),
                 )?;
             }
             writeln!(self.out)?;
@@ -71,7 +73,7 @@ impl<W: Write> FeatureWriter for BedWriter<W> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::testdata::render;
+    use super::super::testdata::{BOTH, render};
     use super::super::{OutputFormat, WriterOptions};
 
     #[test]
@@ -87,6 +89,19 @@ mod tests {
                 bed_extra: true,
                 provenance: Some("ignored for BED".into()),
                 track_line: Some("track name=\"cpgisle\" description=\"CpG islands\"".into()),
+                ..WriterOptions::default()
+            }
+        ));
+    }
+
+    #[test]
+    fn bed_extra_with_measures() {
+        insta::assert_snapshot!(render(
+            OutputFormat::Bed,
+            WriterOptions {
+                bed_extra: true,
+                measures: BOTH,
+                ..WriterOptions::default()
             }
         ));
     }

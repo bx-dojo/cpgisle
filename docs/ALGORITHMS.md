@@ -387,3 +387,102 @@ coordinates instead.
 | CpGcluster joining across `N` | **resolved** 2026-12-18 | Not stated in the paper. Two CpGs with an `N` between them are joined when `d_i ≤ d_t`, like any other pair (decision 2026-12-18). Whatever the unknown bases are, the CpGs on either side remain and the true distances between them can only be shorter, so the cluster rule still holds; an assembly gap of 100 N exceeds `d_t` at the default percentile anyway. The alternative (never join across an `N`) was implemented and measured: it changes 35 clusters on danRer11 (chr9: 6 452 instead of 6 453) and 10 on the hg38 primary chromosomes (198 447 instead of 198 445), all at short `N` runs inside CpG-dense sequence such as the single soft-masked `n` at danRer11 chr9:53,398,264, not at assembly gaps. Joining matches `CpGcluster.pl` (observed behaviour). At a high `--distance-percentile` a cluster can span an assembly gap; this is not special-cased. |
 | 2bit version 1 layout (M5) | **resolved** 2026-12-08 | The UCSC FAQ describes only version 0 (all fields 32-bit; "readers should abort" on a higher version). Version 1 (`faToTwoBit -long`) was taken to widen only the index offsets to 64 bits, records unchanged (kent's `twoBit.h` not read: clean-room rule). Black-box check: `faToTwoBit` and `faToTwoBit -long` of `tests/data/genome.fa` and of hg38 read back identically to the FASTA (header version field 0 and 1); our Python 2bit encoder (`make_fixtures.py`) equals `faToTwoBit`'s version-0 output byte for byte. |
 | Durbin transition tables | **resolved** 2026-12-09 | The book is not online; four independent reproductions read: MIT 10.555 lecture 2 (2004) and an R-bloggers post (2012) print exactly the tables in §4.1; an ETH Zürich R demo and MIT 7.90J slides (2005, "Durbin et al … pg 50") agree on 31 of 32 cells and print the `+` C→A cell as 0.170 (that row then sums to 1.000). We use the 0.171 of the majority of verbatim copies and normalize rows (difference after normalization: < 0.001 per cell). The MIT 10.555 slide states the source: 48 putative islands from a 60 000-nt human database, maximum-likelihood `a+_st = c+_st / Σ c+_st'`, log-odds in bits (`log2`). No reproduction gives transition probabilities between the `+` and `−` groups or mean lengths (§4.1). |
+
+---
+
+## 8. Island quality measures (`--measures`; M10)
+
+Two optional columns that describe a reported island without changing which
+islands are reported. Definitions, evaluation and prototype: cpgisle-analyses
+`reports/island-measures.md` (commit e3231df) and
+`scripts/measures/measures.py` (our own code). Literature: PRIOR_ART "Island
+quality measures". Both are computed on the final islands (after `--merge-gap`)
+and only for islands; other features have no value.
+
+### 8.1 `kmer_copies`: k-mer copy number
+The median, over all overlapping k-mers of the island, of the number of times
+the k-mer occurs in the whole input.
+
+1. **Counted sequences**: every contig of the input, whatever `--contigs`,
+   `--contigs-file`, `--exclude-regex` and `--min-contig-length` select for
+   detection, except names matching `--kmer-exclude-regex`. Let `L` be the sum
+   of their lengths (N included).
+2. **k** is the smallest `k ≥ 1` with `4^k ≥ L` (16 for human, mouse and
+   zebrafish).
+3. **Canonical k-mers**: a k-mer and its reverse complement count as one. With
+   A, C, G, T = 0, 1, 2, 3 and the first base most significant, the canonical
+   code is the smaller of the two codes. A k-mer that is its own reverse
+   complement counts once per position.
+4. Case is ignored, also with `--mask soft`: the measure asks how often the
+   sequence occurs, and masking would hide the repeats it is meant to find.
+   K-mers containing any base other than A, C, G or T are left out, in the
+   counts and in the island.
+5. For an island `[s, e)`: the counts of the k-mers starting at
+   `s ≤ i ≤ e − k`. Every position enters the median, so a k-mer that occurs
+   twice in the island enters twice. Even number of values: the mean of the two
+   middle ones, so `x.5` is possible.
+6. No value if the island has no valid k-mer (e.g. it is shorter than `k`).
+
+An island on a counted contig has a value of at least 1. An island on a contig
+left out by `--kmer-exclude-regex` can have a smaller value, down to 0.
+
+Alternative haplotypes and fix patches duplicate primary sequence and inflate
+the counts. Everything in the input is counted by default (decision
+2026-12-22); for UCSC hg38,
+`--kmer-exclude-regex '_(alt|fix|hap\d*)$'` leaves them out, as the prototype
+did.
+
+Finding repeats from a genome's own k-mer counts is an established idea:
+WindowMasker (Morgulis et al. 2006, *Bioinformatics* 22:134–141) and Red
+(Girgis 2015, *BMC Bioinformatics* 16:227). The measure applies it per island.
+
+### 8.2 `flank_contrast`: flank CpG contrast
+`log2( (CpG_i / N_i) / ((CpG_f + 0.5) / N_f) )`, with `i` the island and `f`
+the 2,000 bp on each side of it, both sides pooled.
+
+- `N_i`, `N_f`: the number of A, C, G and T bases (N left out).
+- CpGs are counted inside each of the three intervals (both bases inside); one
+  that spans a boundary between island and flank belongs to neither.
+- Flanks are clipped at the contig ends and are not cut at neighbouring
+  islands.
+- No value if `N_f < 500` or `CpG_i = 0`.
+- It is computed on the normalized sequence, like all other statistics, so with
+  `--mask soft` masked bases count as N.
+- It is not derived from `cpg_fraction`, which is `2·CpG / length` with N in the
+  length.
+
+It is a column to look at, not a filter: in human and mouse the experimentally
+non-methylated islands have the lower contrast for most detectors, in
+zebrafish the higher.
+
+### 8.3 Reading the values
+From the evaluation against experimentally non-methylated regions (Bio-CAP;
+Human Methylation Atlas for hg38), `ucsc`, all islands against those with
+`kmer_copies ≤ 5`:
+
+| assembly | precision, all | precision, ≤ 5 | recall, ≤ 5 |
+|---|---:|---:|---:|
+| hg19 | 0.537 | 0.832 | 0.829 |
+| hg38 | 0.410 | 0.725 | 0.943 |
+| mm9 | 0.675 | 0.969 | 0.981 |
+| danRer7 | 0.163 | 0.456 | 0.827 |
+
+Recall is the share of the labelled islands that are kept. The reference
+regions cover a limited set of tissues, so an island outside them is not
+necessarily a false one, and these precisions are probably too low. `≤ 1` is
+too strict: it drops more than half of the labelled human islands. cpgisle has
+no filter option for the measure (decision 2026-12-22).
+
+### Validation (M10)
+`scripts/validate_measures.sh`: hg38, `ucsc`, against the prototype's table for
+every island on the primary chromosomes, both measures. Reference rows
+(0-based half-open, `k` = 16, `_alt` and `_fix` left out, 2 948 609 696 k-mers
+counted):
+
+| island | `kmer_copies` | `flank_contrast` |
+|---|---:|---:|
+| chr1:10468–11240 | 11 | 3.11277 (`N_f` = 2468) |
+| chr19:290594–292249 | 2 | 2.16453 |
+| chr21:5046712–5046986 | 30482 | 1.69783 |
+| chr21:5153931–5155120 | 2 | 2.70481 |
+| chr21:5301107–5301388 | 22886.5 | 3.48558 |

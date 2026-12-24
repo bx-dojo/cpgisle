@@ -5,6 +5,7 @@ use std::fmt;
 
 use smallvec::SmallVec;
 
+use crate::measures::IslandMeasures;
 use crate::stats::{Composition, ObsExpFormula};
 
 /// Kind of a reported feature. The declaration order is the tie-breaking
@@ -171,6 +172,8 @@ pub struct Feature {
     pub score: Option<f64>,
     /// p-value (CpGcluster).
     pub p_value: Option<f64>,
+    /// Quality measures (islands, when requested).
+    pub measures: IslandMeasures,
     /// Name of the detector that produced the islands.
     pub algorithm: &'static str,
 }
@@ -280,6 +283,7 @@ mod tests {
             stats: None,
             score: None,
             p_value: None,
+            measures: IslandMeasures::default(),
             algorithm: "test",
         }
     }

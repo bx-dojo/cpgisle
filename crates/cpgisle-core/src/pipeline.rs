@@ -10,6 +10,7 @@ use crate::annotate::{
 use crate::detect::{Detector, Evaluator, RawIsland, ScoreTrack};
 use crate::error::CoreError;
 use crate::interval::Interval;
+use crate::measures::{IslandMeasures, MeasureSet, flank_contrast};
 use crate::region::{Feature, FeatureKind, IslandStats, sort_features};
 use crate::seq::ContigView;
 use crate::stats::ObsExpFormula;
@@ -25,6 +26,10 @@ pub struct PipelineOptions {
     pub flanks: FlankParams,
     /// Island clusters (`--cluster-gap`, `--cluster-min-members`).
     pub cluster: Option<ClusterParams>,
+    /// Island measures (`--measures`). The pipeline computes the flank
+    /// contrast; the k-mer copy numbers need the whole input and are set by
+    /// the runner (DESIGN §8.6).
+    pub measures: MeasureSet,
     /// Split the work on a contig into pieces of this many positions run in
     /// parallel (`--chunk-size`, DESIGN §8.4; `0` = no split). Performance
     /// only: results are identical for every value.
@@ -115,6 +120,7 @@ pub fn annotate_contig(
             stats: None,
             score: isl.score,
             p_value: isl.p_value,
+            measures: IslandMeasures::default(),
             algorithm: target.algorithm,
         })
         .collect();
@@ -134,6 +140,7 @@ pub fn annotate_contig(
         members: r.members,
         score: None,
         p_value: None,
+        measures: IslandMeasures::default(),
         algorithm: target.algorithm,
     }));
     if let Some(seq) = target.seq {
@@ -146,6 +153,9 @@ pub fn annotate_contig(
                 opts.formula,
                 chunk,
             ));
+            if opts.measures.flank_contrast && f.kind == FeatureKind::Island {
+                f.measures.flank_contrast = flank_contrast(seq, f.start, f.end);
+            }
         };
         if chunk == 0 {
             features.iter_mut().for_each(fill);
@@ -246,6 +256,26 @@ mod annotate_tests {
             format!("{:?}", annotate_contig(&target, &islands, None, &chunked)),
             format!("{features:?}")
         );
+        // The flank contrast: islands only, and only when requested.
+        assert!(
+            features
+                .iter()
+                .all(|f| f.measures == IslandMeasures::default())
+        );
+        let measured = PipelineOptions {
+            measures: MeasureSet {
+                flank_contrast: true,
+                kmer_copies: false,
+            },
+            ..opts
+        };
+        for f in annotate_contig(&target, &islands, None, &measured) {
+            let want = (f.kind == FeatureKind::Island)
+                .then(|| flank_contrast(&seq, f.start, f.end))
+                .flatten();
+            assert_eq!(f.measures.flank_contrast, want);
+            assert_eq!(want.is_some(), f.kind == FeatureKind::Island);
+        }
         // Merging the two islands: one island, rescored over the gap.
         let opts = PipelineOptions {
             merge: Some(MergeParams {

@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-24
+
+Optional quality measures per island: how often its sequence recurs in the
+genome, and its CpG density against its flanks.
+
+### Added
+- `--measures kmer,flank` for `detect` and `annotate --genome`: two optional
+  island columns (ALGORITHMS §8). `kmer_copies` is the median number of times
+  the island's k-mers occur in the whole input, high in repeats, and needs no
+  repeat annotation; it reads the input twice. `flank_contrast` is the log2
+  ratio of the island's CpG density to that of its 2 kb flanks. Both are in
+  TSV, JSON, NDJSON, GFF3 and `--bed-extra`. Output without the option is
+  unchanged.
+- `--kmer-exclude-regex`: sequences to leave out of the k-mer counts, e.g.
+  alternative haplotypes.
+
+### Changed
+- Library: `cpgisle_core::region::Feature` has a new field `measures`,
+  `PipelineOptions` and `cpgisle_io::output::WriterOptions` have a new field
+  `measures`. Code that builds these structs field by field must add it.
+
 ## [0.3.2] - 2026-12-18
 
 `detect cpgcluster` and `stats`: CpG distances across an `N` are left out of
@@ -145,7 +166,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.3.2...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.4.0
 [0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.1
 [0.3.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.0

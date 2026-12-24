@@ -27,6 +27,9 @@ writes the common genomics formats.
   16 threads, or 15 s on one thread.
 - **Deterministic**: output is byte-identical for any thread count and chunk
   size.
+- **Quality measures** for any detector's islands, without a repeat
+  annotation: how often an island's sequence recurs in the genome, and its CpG
+  density against its flanks (`--measures`).
 - **Formats**: FASTA (plain, gzip, bgzip, bzip2, xz, zstd, stdin), indexed
   FASTA (`.fai`, `.gzi`), 2bit. Output as BED, UCSC table, TSV, GFF3,
   JSON/NDJSON or bedGraph, optionally bgzip-compressed for tabix.
@@ -121,6 +124,10 @@ read in parallel. Compared with other tools on hg38, one thread is 2.7×
 faster than UCSC's `cpg_lh` (15 s vs 42 s, 243 MB vs 3.2 GB), and on chr21
 60–125× faster than marceelrf/cpg, EMBOSS `newcpgreport` and
 `CpGcluster.pl` ([docs/BENCHMARKS.md](docs/BENCHMARKS.md)).
+
+Comparisons with the original tools on hg38, mm39 and danRer11, and scores
+against reference sets of non-methylated regions:
+<https://bx-dojo.github.io/cpgisle-analyses/>.
 
 ## Validation
 

@@ -2,7 +2,8 @@
 
 use std::fmt::{self, Display};
 
-use cpgisle_core::region::FeatureLabels;
+use cpgisle_core::measures::MeasureSet;
+use cpgisle_core::region::{Feature, FeatureLabels};
 
 /// Placeholder for empty fields.
 pub const EMPTY: &str = ".";
@@ -53,6 +54,39 @@ impl<T: Display> Display for Opt<T> {
             Some(x) => x.fmt(f),
             None => f.write_str(EMPTY),
         }
+    }
+}
+
+/// Names of the measure columns, in output order.
+pub fn measure_columns(set: MeasureSet) -> impl Iterator<Item = &'static str> {
+    [
+        (set.kmer_copies, KMER_COPIES),
+        (set.flank_contrast, FLANK_CONTRAST),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+}
+
+/// Column of `IslandMeasures::kmer_copies`.
+pub const KMER_COPIES: &str = "kmer_copies";
+
+/// Column of `IslandMeasures::flank_contrast`.
+pub const FLANK_CONTRAST: &str = "flank_contrast";
+
+/// The requested measures as tab-separated fields, each after a tab: the copy
+/// number in its shortest form (`2`, `22886.5`), the contrast with 4 decimals.
+pub struct MeasureFields<'a>(pub &'a Feature, pub MeasureSet);
+
+impl Display for MeasureFields<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let m = &self.0.measures;
+        if self.1.kmer_copies {
+            write!(f, "\t{}", Opt(m.kmer_copies))?;
+        }
+        if self.1.flank_contrast {
+            write!(f, "\t{}", F4(m.flank_contrast))?;
+        }
+        Ok(())
     }
 }
 

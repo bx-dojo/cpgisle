@@ -17,6 +17,7 @@ use std::io::{self, Write};
 
 use noodles_bgzf as bgzf;
 
+use cpgisle_core::measures::MeasureSet;
 use cpgisle_core::region::{Feature, FeatureKind, FeatureLabels};
 
 /// Output format (`--format`).
@@ -72,6 +73,9 @@ pub struct WriterOptions {
     pub provenance: Option<String>,
     /// BED: a complete UCSC `track` line to write first.
     pub track_line: Option<String>,
+    /// Measure columns to write after the others (all formats but `ucsc` and
+    /// `bed` without `bed_extra`).
+    pub measures: MeasureSet,
 }
 
 /// Streaming writer of labelled features.
@@ -274,6 +278,7 @@ mod split_tests {
 #[cfg(test)]
 pub(crate) mod testdata {
     //! Shared sample features for writer snapshot tests.
+    use cpgisle_core::measures::{IslandMeasures, MeasureSet};
     use cpgisle_core::region::{Feature, FeatureKind, IdAssigner, IslandStats, Side};
     use cpgisle_core::stats::ObsExpFormula;
     use smallvec::{SmallVec, smallvec};
@@ -292,6 +297,7 @@ pub(crate) mod testdata {
             stats: None,
             score: None,
             p_value: None,
+            measures: IslandMeasures::default(),
             algorithm: "ucsc",
         }
     }
@@ -308,12 +314,20 @@ pub(crate) mod testdata {
         let mut i1 = base(0, 0, 240, FeatureKind::Island);
         i1.stats = st(0, 240);
         i1.score = Some(2041.0);
+        i1.measures = IslandMeasures {
+            kmer_copies: Some(22886.5),
+            flank_contrast: Some(3.485_58),
+        };
         let mut i2 = base(0, 10, 300, FeatureKind::Island);
         i2.start = 1000;
         i2.end = 1290;
         i2.stats = st(10, 300);
         i2.score = Some(1500.0);
         i2.p_value = Some(3.25e-7);
+        i2.measures = IslandMeasures {
+            kmer_copies: Some(2.0),
+            flank_contrast: Some(-0.25),
+        };
         let mut shore = base(0, 240, 1000, FeatureKind::Shore);
         shore.parents = smallvec![0, 1];
         let mut cluster = base(0, 0, 1290, FeatureKind::Cluster);
@@ -330,6 +344,12 @@ pub(crate) mod testdata {
         j1.score = Some(17.0);
         vec![("chr1", c0), ("chr2", vec![j1])]
     }
+
+    /// Both measures requested.
+    pub const BOTH: MeasureSet = MeasureSet {
+        kmer_copies: true,
+        flank_contrast: true,
+    };
 
     /// Render the sample through a writer.
     pub fn render(format: OutputFormat, opts: WriterOptions) -> String {

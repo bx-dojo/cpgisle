@@ -1,0 +1,10 @@
+---
+source: crates/cpgisle-io/src/output/bed.rs
+expression: "render(OutputFormat::Bed, WriterOptions\n{ bed_extra: true, measures: BOTH, ..WriterOptions::default() })"
+---
+chr1	0	240	cgi_000001	0	.	island	.	.	240	120	1.0000	2.0000	.	22886.5	3.4856
+chr1	0	1290	cluster_000001	0	.	cluster	.	cgi_000001,cgi_000002	1290	.	.	.	.	.	.
+chr1	240	1000	shore_000001	0	.	shore	.	cgi_000001,cgi_000002	760	.	.	.	.	.	.
+chr1	1000	1290	cgi_000002	0	.	island	.	.	290	115	0.7931	2.5217	3.250e-7	2	-0.2500
+chr1	1290	1400	shelf_000001	0	.	shelf	south	cgi_000002	110	.	.	.	.	.	.
+chr2	5	300	cgi_000003	0	.	island	.	.	295	117	0.7966	2.5000	.	.	.

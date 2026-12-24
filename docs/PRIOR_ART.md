@@ -41,6 +41,104 @@ GPL or carry restrictive licenses.
 - Wu H, Caffo B, Jaffee HA, Irizarry RA, Feinberg AP. Redefining CpG islands using hidden Markov models. *Biostatistics* 11(3):499–514, 2010.
 - Irizarry RA, Wu H, Feinberg AP. A species-generalized probabilistic model-based definition of CpG islands. *Mamm Genome* 2009.
 
+## Island quality measures (literature check, 2026-12-21)
+
+Checked before any novelty claim for the per-island measures that separate
+real CpG islands from compositional or repeat-derived calls (the candidates
+are listed in the brief to the cpgisle-analyses session; DESIGN has nothing
+yet). Web search plus the full text (in part) of Hackenberg 2006, Hackenberg
+2010, Bock 2007, Su 2010 and Mendizabal & Yi 2016; the other entries were
+checked at the level of the abstract. Not a systematic review: "not found"
+below means not found in this search.
+
+Per-island scores and evaluations of island sets:
+- Bock C, Paulsen M, Tierling S, Mikeska T, Lengauer T, Walter J. CpG island
+  methylation in human lymphocytes is highly correlated with DNA sequence,
+  repeats, and predicted DNA structure. *PLoS Genet* 2(3):e26, 2006.
+  1,184 DNA attributes scored on 132 islands of chromosome 21.
+- Bock C, Walter J, Paulsen M, Lengauer T. CpG island mapping by epigenome
+  prediction. *PLoS Comput Biol* 3(6):e110, 2007. "CpG island strength": a
+  per-island score from repeat distribution, predicted DNA helix structure
+  and CpG island attributes, trained on epigenome data of human chromosomes
+  21 and 22. The repeat attributes need a repeat annotation, and the models
+  are trained on human methylation, promoter and chromatin data; no other
+  species is tested. The closest prior work to the planned measures.
+- Hackenberg M et al. *BMC Genomics* 11:327, 2010 (above). Compares island
+  sets by overlap with promoters, PhastCons elements, Alu and RepeatMasker
+  repeats, methylation and Polycomb domains, and notes that without
+  methylation data from many tissues the number of false positives "cannot
+  be assessed in this way". No sequence-only quality measure.
+- Mendizabal I, Yi SV. Whole-genome bisulfite sequencing maps from multiple
+  human tissues reveal novel CpG islands associated with tissue-specific
+  regulation. *Hum Mol Genet* 25(1):69–82, 2016. 4,208 UCSC islands are
+  methylated in all tissues studied, "likely false positives"; experimental
+  islands are defined from methylation, not from sequence.
+- Weber M et al. Distribution, silencing potential and evolutionary impact
+  of promoter DNA methylation in the human genome. *Nat Genet* 39:457–466,
+  2007. High, intermediate and low CpG promoter classes (HCP, ICP, LCP) from
+  obs/exp and GC: sequence only, but built from the baseline columns.
+- Han L, Su B, Li WH, Zhao Z. CpG island density and its correlations with
+  genomic features in mammalian genomes. *Genome Biol* 9:R79, 2008. Island
+  counts and density differ widely across ten mammals.
+
+Per candidate measure:
+- Contrast with the flanks: no published per-island measure of CpG content
+  relative to the flanks found. Shores concern methylation in the flanks,
+  not their CpG content.
+- Local complexity: the standard score is DUST. Morgulis A, Gertz EM,
+  Schäffer AA, Agarwala R. A fast and symmetric DUST implementation to mask
+  low-complexity DNA sequences. *J Comput Biol* 13(5):1028–1040, 2006.
+  Using it per island is an application, not a new method.
+- Genome-wide k-mer copy number: an established idea for repeat detection
+  without a repeat library. Morgulis A, Gertz EM, Schäffer AA, Agarwala R.
+  WindowMasker: window-based masker for sequenced genomes. *Bioinformatics*
+  22(2):134–141, 2006 (masks from the genome's own word counts). Girgis HZ.
+  Red: an intelligent, rapid, accurate tool for detecting repeats de-novo on
+  the genomic scale. *BMC Bioinformatics* 16:227, 2015. Cite both; what is
+  left is its use as a per-island column and the check against soft-masking.
+- CpG spacing: Su J et al. CpG_MI: a novel approach for identifying
+  functional CpG islands in mammalian genomes. *Nucleic Acids Res*
+  38(1):e6, 2010. Cumulative mutual information of the distances between
+  neighbouring CpGs, per segment, against a background of random human
+  segments (hg18) whose distribution the authors report as nearly the same
+  in six mammals. Glass JL et al. CG dinucleotide clustering is a
+  species-specific property of the genome. *Nucleic Acids Res*
+  35(20):6798–6807, 2007: clusters without a composition threshold; some
+  methylating genomes (*Takifugu rubripes*) show essentially none. A spacing
+  measure must be compared with CpG_MI.
+- Null model from shuffled sequence: Altschul SF, Erickson BW. Significance
+  of nucleotide sequence alignments: a method for random sequence
+  permutation that preserves dinucleotide and codon usage. *Mol Biol Evol*
+  2(6):526–538, 1985. Jiang M, Anderson J, Gillespie J, Mayne M. uShuffle: a
+  useful tool for shuffling biological sequences while preserving the k-let
+  counts. *BMC Bioinformatics* 9:192, 2008. Hackenberg et al. 2006 already
+  placed experimental islands in dinucleotide-shuffled non-island sequence
+  of chromosome 22 for a benchmark (2.4% of predicted nucleotides outside an
+  island). A per-organism, per-detector false-discovery estimate from a
+  locally shuffled genome was not found.
+
+Reference sets used by the analyses (cited there): Bio-CAP, Long et al.
+2013, *eLife* 2:e00348; the Human Methylation Atlas, Loyfer et al. 2023,
+*Nature* 613:355.
+
+Outcome: none of the five candidates is new on its own. Bock et al. 2007 is
+the main precedent for a per-island quality score; it needs a repeat
+annotation and epigenome training data, and was built for human only. What
+was not found: a set of annotation-free measures with one definition for
+every organism, computed for the output of any detector (or any BED),
+evaluated against experimental non-methylated regions in several vertebrates,
+with a per-organism null. Any claim of novelty is limited to that, and is
+made only after the analyses show the measures add to the existing columns.
+
+Analyses done 2026-12-22 (cpgisle-analyses `reports/island-measures.md`): the
+k-mer copy number adds to the existing columns in human, mouse and zebrafish for
+every detector, and does about as well as soft-masking; the flank contrast adds
+a little. Both are implemented (ALGORITHMS §8). Complexity, CpG spacing and
+CpG_MI added little or nothing, and the shuffled-genome null depends mostly on
+its window size and misses the calls on repeats, so it is not a false-discovery
+rate; none of these is implemented. The k-mer measure is the WindowMasker/Red
+idea applied per island and is not claimed as new.
+
 ## Gap our tool fills
 No existing tool combines: multiple algorithm families behind one CLI,
 multithreading, native shores/shelves/merge/cluster, many input/output formats,
