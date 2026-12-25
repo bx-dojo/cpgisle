@@ -28,6 +28,9 @@ Whole assembly (455 sequences), default detector settings,
   --open-sea --cluster-gap 2000`: the TSV equals that of `annotate` on the
   islands with `kmer_copies` ≤ 5, IDs, parents and statistics included. Scores,
   p-values and the algorithm name, which `annotate` does not know, are left out.
+- The same run with `-q` writes the same file, byte for byte. (Added 2026-12-25:
+  before that, `-q` switched the filter off, which the runs without it did not
+  show. Found by cpgisle-analyses; never in a release.)
 - Islands without a copy number, which are dropped, occur only for `cpgcluster`:
   875 on the whole assembly, 816 on the chromosomes above.
 
@@ -40,4 +43,5 @@ Whole assembly (455 sequences), default detector settings,
 - Identical output for several `--threads` and `--chunk-size`; every output
   format; IDs without gaps; the message; an island without a copy number; a
   contig left without islands; usage errors.
+- `-q` changes nothing in the output of `detect` and `annotate`.
 - The web version's output and messages equal the CLI's.
