@@ -64,6 +64,7 @@ function onWorker(msg) {
     case 'done':
       if (msg.id === runId) {
         finishRun();
+        if (msg.crashed) restartWorker();
         showResult(msg);
       }
       break;
@@ -468,9 +469,14 @@ function finishRun() {
 }
 
 function stopRun() {
-  worker.terminate();
   finishRun();
   $('status').textContent = 'Stopped.';
+  restartWorker();
+}
+
+/** Replace the worker; Run stays off until the new one is ready. */
+function restartWorker() {
+  worker.terminate();
   $('run').disabled = true;
   $('run').textContent = 'Loading…';
   startWorker();

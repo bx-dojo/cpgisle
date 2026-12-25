@@ -4,10 +4,11 @@
 //! A `.fai` line is `name length offset line_bases line_width`: the sequence
 //! starts at byte `offset` (of the uncompressed data) and every line but the
 //! last holds `line_bases` bases plus a `\n` or `\r\n` terminator. Reading a
-//! contig checks that layout byte by byte (the line before ends at `offset`,
-//! every full line ends in its terminator, no `>` inside, and the record
-//! ends where the index says), so an index that no longer matches its FASTA
-//! file is an error instead of a silently wrong sequence.
+//! contig checks its header line (the name) and that layout byte by byte
+//! (every full line ends in its terminator, no `>` inside, and the record ends
+//! where the index says). Opening the file checks that nothing follows the
+//! last indexed record. An index that no longer matches its FASTA file is
+//! therefore an error instead of a wrong name, or a wrong or missing sequence.
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
@@ -28,6 +29,31 @@ struct Entry {
     line_bases: u64,
     line_width: u64,
 }
+
+impl Entry {
+    /// Byte of base `b`.
+    fn pos(&self, b: u64) -> u64 {
+        match b.checked_div(self.line_bases) {
+            // A damaged index may hold any numbers.
+            Some(line) => self
+                .offset
+                .saturating_add(line.saturating_mul(self.line_width))
+                .saturating_add(b % self.line_bases),
+            None => self.offset,
+        }
+    }
+
+    /// Byte after the last base.
+    fn end(&self) -> u64 {
+        match self.len.checked_sub(1) {
+            Some(last) => self.pos(last).saturating_add(1),
+            None => self.offset,
+        }
+    }
+}
+
+/// Bytes read before a sequence to find its header line.
+const HEADER_WINDOW: u64 = 512;
 
 /// A FASTA file with a `.fai` index (and a `.gzi` index if bgzip-compressed).
 #[derive(Debug)]
@@ -71,14 +97,122 @@ impl IndexedFasta {
             input: fai_name.clone(),
             msg,
         })?;
-        Ok(Self {
+        let out = Self {
             input: path.display().to_string(),
             path: path.to_owned(),
             fai: fai_name,
             contigs,
             entries,
             gzi,
-        })
+        };
+        out.check_end()?;
+        Ok(out)
+    }
+
+    /// Only line breaks may follow the last indexed record: sequences added
+    /// to the file after it was indexed would be left out without notice.
+    fn check_end(&self) -> Result<(), IoError> {
+        let end = self.entries.iter().map(Entry::end).max().unwrap_or(0);
+        let read_error = |err: io::Error| IoError::Parse {
+            input: self.input.clone(),
+            msg: format!("reading the end of the file: {err}"),
+        };
+        let mut reader = BufReader::new(self.reader_at(end).map_err(read_error)?);
+        loop {
+            let buf = reader.fill_buf().map_err(read_error)?;
+            if buf.is_empty() {
+                return Ok(());
+            }
+            if let Some(b) = buf.iter().find(|b| !matches!(b, b'\n' | b'\r')) {
+                let why = if *b == b'>' {
+                    "it has sequences that are not in the index"
+                } else {
+                    "its last sequence continues past the indexed length"
+                };
+                return Err(IoError::Parse {
+                    input: self.input.clone(),
+                    msg: format!(
+                        "the file does not match the index {} ({why}); rebuild the index \
+                         (samtools faidx)",
+                        self.fai
+                    ),
+                });
+            }
+            let n = buf.len();
+            reader.consume(n);
+        }
+    }
+
+    /// The error for a contig that is not where or what the index says.
+    fn mismatch(&self, i: usize, why: &str) -> IoError {
+        IoError::Parse {
+            input: self.input.clone(),
+            msg: format!(
+                "sequence {} does not match the index {} ({why}); rebuild the index (samtools faidx)",
+                self.contigs[i].name, self.fai
+            ),
+        }
+    }
+
+    /// The error for a failed read of contig `i`.
+    fn read_error(&self, i: usize, err: &io::Error) -> IoError {
+        if err.kind() == io::ErrorKind::UnexpectedEof {
+            self.mismatch(i, "the file ends early")
+        } else {
+            IoError::Parse {
+                input: self.input.clone(),
+                msg: format!("reading sequence {}: {err}", self.contigs[i].name),
+            }
+        }
+    }
+
+    /// Check the header line before contig `i` and return a reader positioned
+    /// at its first base.
+    fn reader_after_header(&self, i: usize) -> Result<Box<dyn Read>, IoError> {
+        let (info, e) = (&self.contigs[i], &self.entries[i]);
+        // Headers are short; read further back only if this one is not.
+        let mut window = HEADER_WINDOW;
+        loop {
+            let start = e.offset.saturating_sub(window);
+            let mut reader = self.reader_at(start).map_err(|e| self.read_error(i, &e))?;
+            let mut before = Vec::new();
+            (&mut reader)
+                .take(e.offset - start)
+                .read_to_end(&mut before)
+                .map_err(|e| self.read_error(i, &e))?;
+            // The header of an empty last record may have no line break.
+            if e.len > 0 {
+                if (before.len() as u64) < e.offset - start {
+                    return Err(self.mismatch(i, "the file ends early"));
+                }
+                if before.last() != Some(&b'\n') {
+                    return Err(
+                        self.mismatch(i, "the sequence does not start at the indexed offset")
+                    );
+                }
+            }
+            let text = before.trim_ascii_end();
+            let line = match text.iter().rposition(|&b| b == b'\n') {
+                Some(k) => &text[k + 1..],
+                None if start == 0 => text,
+                None => {
+                    window = window.saturating_mul(16);
+                    continue;
+                }
+            };
+            // samtools skips blanks before the name.
+            let name = line
+                .strip_prefix(b">")
+                .and_then(|l| l.trim_ascii_start().split(u8::is_ascii_whitespace).next());
+            return match name {
+                Some(n) if n == info.name.as_bytes() => Ok(reader),
+                Some(n) => Err(self.mismatch(
+                    i,
+                    &format!("its name in the file is '{}'", String::from_utf8_lossy(n)),
+                )),
+                None => Err(self.mismatch(i, "the sequence does not start at the indexed offset")),
+            };
+        }
     }
 
     /// A reader of the (uncompressed) file positioned at byte `start`.
@@ -99,11 +233,11 @@ impl IndexedFasta {
     }
 
     /// Fill `out` with bases `[start, start + out.len())` of contig `i`,
-    /// checking the line layout of the bytes they come from: the byte before
-    /// the first base (for the first piece), every line terminator, and the
-    /// end of the record (for the last piece). The bytes are read in blocks
-    /// of whole lines, so no second copy of the piece is held, and each block
-    /// is normalized (with `mask`) while it is in cache.
+    /// checking the layout of the bytes they come from: the header line (for
+    /// the first piece), every line terminator, and the end of the record (for
+    /// the last piece). The bytes are read in blocks of whole lines, so no
+    /// second copy of the piece is held, and each block is normalized (with
+    /// `mask`) while it is in cache.
     fn fill(
         &self,
         i: usize,
@@ -112,41 +246,16 @@ impl IndexedFasta {
         mask: Option<MaskPolicy>,
     ) -> Result<NormalizeReport, IoError> {
         const BLOCK_BYTES: u64 = 1 << 20;
-        let (info, e) = (&self.contigs[i], &self.entries[i]);
-        let mismatch = |why: &str| IoError::Parse {
-            input: self.input.clone(),
-            msg: format!(
-                "sequence {} does not match the index {} ({why}); rebuild the index (samtools faidx)",
-                info.name, self.fai
-            ),
-        };
-        let read_error = |err: io::Error| {
-            if err.kind() == io::ErrorKind::UnexpectedEof {
-                mismatch("the file ends early")
-            } else {
-                IoError::Parse {
-                    input: self.input.clone(),
-                    msg: format!("reading sequence {}: {err}", info.name),
-                }
-            }
-        };
+        let e = &self.entries[i];
+        let mismatch = |why: &str| self.mismatch(i, why);
+        let read_error = |err: io::Error| self.read_error(i, &err);
         let end = start + out.len() as u64;
         let (lb, lw) = (e.line_bases, e.line_width);
-        // Byte of base b (for b = len: the end of the record's last line).
-        let pos = |b: u64| e.offset + b / lb * lw + b % lb;
-        let first = start == 0;
-        let mut reader = self
-            .reader_at(pos(start) - u64::from(first))
-            .map_err(read_error)?;
-        if first {
-            let mut before = [0u8; 1];
-            reader.read_exact(&mut before).map_err(read_error)?;
-            if before[0] != b'\n' {
-                return Err(mismatch(
-                    "the sequence does not start at the indexed offset",
-                ));
-            }
-        }
+        let mut reader = if start == 0 {
+            self.reader_after_header(i)?
+        } else {
+            self.reader_at(e.pos(start)).map_err(read_error)?
+        };
         let lines_per_block = (BLOCK_BYTES / lw).max(1);
         let mut report = NormalizeReport::default();
         let mut buf = Vec::new();
@@ -155,7 +264,9 @@ impl IndexedFasta {
             // Up to the end of a block of whole lines (or of the piece).
             let next = end.min((b / lb + lines_per_block) * lb);
             let n = usize::try_from(next - b).unwrap_or(usize::MAX);
-            buf.resize(usize::try_from(pos(next) - pos(b)).unwrap_or(usize::MAX), 0);
+            // Not the terminator after the last base: the file may end there.
+            let to = if next == e.len { e.end() } else { e.pos(next) };
+            buf.resize(usize::try_from(to - e.pos(b)).unwrap_or(usize::MAX), 0);
             reader.read_exact(&mut buf).map_err(read_error)?;
             let block = &mut out[written..written + n];
             unwrap_lines(e, &buf, b % lb, block).map_err(mismatch)?;
@@ -165,24 +276,19 @@ impl IndexedFasta {
             (b, written) = (next, written + n);
         }
         if end == e.len {
-            // The record must end here: a line break after a partial last
-            // line, and the next record (or a blank line, or the end of the
-            // file) after a full one.
-            let mut byte = [0u8; 1];
-            let next = loop {
-                match reader.read(&mut byte) {
-                    Ok(0) => break None,
-                    Ok(_) => break Some(byte[0]),
-                    Err(err) if err.kind() == io::ErrorKind::Interrupted => {}
-                    Err(err) => return Err(read_error(err)),
+            // The record must end here: with the end of the file, or a line
+            // break and then the next record, a blank line or the end.
+            let mut after = Vec::new();
+            reader.take(3).read_to_end(&mut after).map_err(read_error)?;
+            let next = match &after[..] {
+                [] | [b'\r'] => None,
+                [b'\n', rest @ ..] | [b'\r', b'\n', rest @ ..] => rest.first(),
+                _ if e.len % lb == 0 => {
+                    return Err(mismatch("a line is longer than the index says"));
                 }
+                _ => return Err(mismatch("the sequence continues past its indexed length")),
             };
-            let ok = match next {
-                None | Some(b'\n' | b'\r') => true,
-                Some(b'>') => e.len % lb == 0,
-                Some(_) => false,
-            };
-            if !ok {
+            if !matches!(next, None | Some(b'\n' | b'\r' | b'>')) {
                 return Err(mismatch("the sequence continues past its indexed length"));
             }
         }
@@ -197,6 +303,9 @@ impl IndexedFasta {
             input: self.input.clone(),
             msg: format!("sequence {} is too long for this platform", info.name),
         })?;
+        if len == 0 && self.entries[i].offset > 0 {
+            self.reader_after_header(i)?;
+        }
         let (seq, report) =
             load_pieces(len, chunk_size, |start, out| self.fill(i, start, out, mask))?;
         Ok(Contig {
@@ -264,7 +373,8 @@ fn parse_fai(input: impl BufRead) -> Result<(Vec<ContigInfo>, Vec<Entry>), Strin
 /// Copy the bases of `raw` into `out`, removing line terminators and
 /// checking the layout of `e`: `raw` starts at column `col` of a line, every
 /// line holds `line_bases` bases (no terminator or `>` among them), and every
-/// full line ends in `\n` or `\r\n`.
+/// full line ends in `\n` or `\r\n`. The terminator after the last base may be
+/// left out of `raw`.
 fn unwrap_lines(e: &Entry, raw: &[u8], col: u64, out: &mut [u8]) -> Result<(), &'static str> {
     let lb = usize::try_from(e.line_bases).unwrap_or(usize::MAX);
     let term = usize::try_from(e.line_width - e.line_bases).unwrap_or(usize::MAX);
@@ -279,7 +389,7 @@ fn unwrap_lines(e: &Entry, raw: &[u8], col: u64, out: &mut [u8]) -> Result<(), &
         }
         out[write..write + n].copy_from_slice(bases);
         (read, write, col) = (read + n, write + n, col + n);
-        if col == lb {
+        if col == lb && read < raw.len() {
             let t = &raw[read..read + term];
             if t != b"\n" && t != b"\r\n" {
                 return Err("a line is longer than the index says");
@@ -468,6 +578,87 @@ pub(crate) mod tests {
                 e.contains(why) && e.contains("rebuild the index"),
                 "{why}: {e}"
             );
+        }
+    }
+
+    /// Whatever is added to the file or renamed in it after indexing.
+    #[test]
+    fn added_or_renamed_sequences_are_an_error() {
+        let (fa, fai) = fasta_and_fai(&RECORDS, 4, false);
+        let text = String::from_utf8(fa).unwrap();
+        let empty_last = fasta_and_fai(&RECORDS[..3], 4, false);
+        let empty_last_text = String::from_utf8(empty_last.0).unwrap();
+        for (text, fai, why) in [
+            (format!("{text}>new\nACGT\n"), &fai, "not in the index"),
+            (format!("{text}\n\r\n>new\n"), &fai, "not in the index"),
+            (format!("{text}ACGT\n"), &fai, "continues past"),
+            (text.clone(), &String::new(), "not in the index"),
+            (
+                format!("{empty_last_text}ACGT\n"),
+                &empty_last.1,
+                "continues past",
+            ),
+            // Same length, so every offset still fits.
+            (
+                text.replace(">full ", ">FULL "),
+                &fai,
+                "in the file is 'FULL'",
+            ),
+            (
+                text.replace(">empty ", ">EMPTY "),
+                &fai,
+                "in the file is 'EMPTY'",
+            ),
+            (
+                text.replace(">chr1 ", ">chr1x"),
+                &fai,
+                "in the file is 'chr1xdescription'",
+            ),
+        ] {
+            let e = read_all(text.as_bytes(), fai).unwrap_err().to_string();
+            assert!(
+                e.contains(why) && e.contains("rebuild the index"),
+                "{why}: {e}"
+            );
+        }
+        // Blank lines at the end are harmless.
+        assert_eq!(
+            read_all(format!("{text}\n\r\n").as_bytes(), &fai)
+                .unwrap()
+                .len(),
+            4
+        );
+    }
+
+    #[test]
+    fn last_line_may_lack_its_line_break() {
+        for width in [1, 4, 5, 60] {
+            for crlf in [false, true] {
+                for n in 1..=RECORDS.len() {
+                    let (mut fa, fai) = fasta_and_fai(&RECORDS[..n], width, crlf);
+                    fa.truncate(fa.len() - if crlf { 2 } else { 1 });
+                    let got = read_all(&fa, &fai).unwrap();
+                    for ((name, seq), raw) in RECORDS.iter().zip(&got) {
+                        assert_eq!((raw.name.as_str(), &raw.seq[..]), (*name, *seq), "w{width}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blanks_before_the_name_are_skipped() {
+        let got = read_all(b"> a b\nACGT\n", "a\t4\t6\t4\t5\n").unwrap();
+        assert_eq!(got[0].name, "a");
+    }
+
+    #[test]
+    fn long_header_lines_are_read_whole() {
+        for n in [500, 511, 512, 513, 9_000] {
+            let head = format!(">a\nAC\n>b {}\n", "x".repeat(n));
+            let fa = format!("{head}ACGT\n");
+            let fai = format!("a\t2\t3\t2\t3\nb\t4\t{}\t4\t5\n", head.len());
+            assert_eq!(read_all(fa.as_bytes(), &fai).unwrap()[1].seq, b"ACGT");
         }
     }
 

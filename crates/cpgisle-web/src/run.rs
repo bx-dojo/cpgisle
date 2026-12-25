@@ -37,9 +37,7 @@ use cpgisle_io::hmm_params::parse_params;
 use cpgisle_io::input::bed::{IslandBed, parse_chrom_sizes, parse_islands};
 use cpgisle_io::input::{ByteSource, Contig, InputFormat, RawContig, Source, open_byte_source};
 use cpgisle_io::output::track::render_track;
-use cpgisle_io::output::{
-    BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
-};
+use cpgisle_io::output::{BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, new_writer};
 use serde_json::{Value, json};
 
 use crate::files::FileSet;
@@ -296,8 +294,7 @@ impl Ctx<'_> {
             OutputTarget::Prefix(prefix) => {
                 let mut parts = Vec::with_capacity(o.kinds.len());
                 for &kind in &o.kinds {
-                    let name =
-                        format!("{prefix}.{}.{}", kind_file_part(kind), o.format.extension());
+                    let name = o.prefix_file(prefix, kind).display().to_string();
                     let out = self.create(&name);
                     parts.push((
                         kind,

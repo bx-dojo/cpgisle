@@ -44,19 +44,30 @@ self.onmessage = async (ev) => {
   const msg = ev.data;
   if (msg.type !== 'run') return;
   await ready;
+  try {
+    runFiles(msg);
+  } catch (e) {
+    // Errors in the user's data come back in the result. An exception means
+    // that the module itself stopped, e.g. out of memory. Its state cannot be
+    // trusted (or freed) any more, so the page replaces this worker.
+    post({
+      type: 'done',
+      id: msg.id,
+      crashed: true,
+      error: `internal error: ${e} (see the browser console). Large genomes can need more memory than a browser allows; the command-line tool has no such limit.`,
+      messages: [],
+      outputs: [],
+    });
+  }
+};
+
+function runFiles(msg) {
   blobs = msg.files.map((f) => f.blob);
   const files = new WebFiles();
   msg.files.forEach((f, i) => files.add(f.name, i, f.blob.size));
   const started = performance.now();
-  let result;
-  try {
-    result = run(msg.args, files);
-  } catch (e) {
-    post({ type: 'done', id: msg.id, error: `internal error: ${e} (see the browser console)`, messages: [], outputs: [] });
-    return;
-  } finally {
-    files.free();
-  }
+  const result = run(msg.args, files);
+  files.free();
   const outputs = [];
   for (let i = 0; i < result.output_count(); i++) {
     outputs.push({ name: result.output_name(i), data: result.output_data(i).buffer });
@@ -75,4 +86,4 @@ self.onmessage = async (ev) => {
   result.free();
   blobs = [];
   post(reply, outputs.map((o) => o.data));
-};
+}

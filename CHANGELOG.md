@@ -6,6 +6,40 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
+Fixes from a review of the whole source code. Two of them concern lost data:
+part of a compressed file could be left out, and an input file could be
+overwritten.
+
+### Fixed
+- FASTA files compressed with bzip2 or xz that consist of several compressed
+  parts (written by `pbzip2`, or joined with `cat`) were read only up to the end
+  of the first part, without a warning. They are now read whole. **If you used
+  such files, run the analysis again.** gzip, bgzip and zstd files were not
+  affected.
+- An output file that is also an input (`detect ucsc a.fa -o a.fa`) emptied the
+  input. It is now a usage error, as is writing two outputs to one file
+  (`detect hmm -o t.bed --track t.bed`).
+- An input that cannot be opened, such as a mistyped name, no longer empties an
+  existing output file.
+- An outdated `.fai` index: sequences added to the FASTA file after it was
+  indexed were left out, and renamed sequences kept their old names, without a
+  warning. Both are now errors that ask to rebuild the index.
+- `annotate --chrom-sizes -f ucsc` wrote no islands and reported success. It is
+  now a usage error: the format holds statistics, which need `--genome`.
+- A FASTA file whose last record has no sequence was refused; the record is now
+  an empty contig, as anywhere else in the file.
+- An indexed FASTA file without a line break at its end was refused if its last
+  line was full.
+- Pipe paths such as `<(zcat x.fa.gz)` and `/dev/stdin` were refused.
+- Web version: after a crash of the WebAssembly module, such as running out of
+  memory, later runs could fail until the page was reloaded.
+
+### Changed
+- `serde_json` 1.0.157, which fixes security advisories about reading JSON.
+  `cpgisle` only writes JSON and was not affected.
+
 ## [0.5.0] - 2026-12-25
 
 Optional filter on the k-mer copy number, to drop islands in repeats.
@@ -183,7 +217,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.5.1
 [0.5.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.4.0
 [0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2

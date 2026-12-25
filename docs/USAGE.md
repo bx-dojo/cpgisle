@@ -45,16 +45,17 @@ The format is recognised from the file content, not its name
 | input | notes |
 |---|---|
 | FASTA | multi-record; any line length; CRLF line endings; empty records allowed |
-| FASTA compressed with gzip, bgzip, bzip2, xz or zstd | decompressed on the fly |
-| standard input | give `-` as the input |
+| FASTA compressed with gzip, bgzip, bzip2, xz or zstd | decompressed on the fly; files made of several compressed parts (`pbzip2`, `cat a.gz b.gz`) are read whole |
+| standard input, pipes | give `-` as the input, or a pipe such as `<(zcat x.fa.gz)`; not for 2bit |
 | FASTA with a samtools index (`.fai`) | contigs read in parallel, largest first |
 | bgzip FASTA with `.fai` and `.gzi` (`samtools faidx` on a `.gz`) | as above |
 | UCSC 2bit (versions 0 and 1) | random access; soft-mask blocks become lowercase |
 
 Several input files can be given; contig names must be unique across all of
 them. An index (`<file>.fai`, `<file>.gzi`) is used whenever it is present
-next to the file. An index that does not match its FASTA is an error that
-asks you to rebuild it.
+next to the file. An index that does not match its FASTA, for example because
+sequences were added or renamed later, is an error that asks you to rebuild it
+(`samtools faidx`).
 
 Random-access inputs (indexed FASTA, bgzip with `.gzi`, 2bit) are the
 fastest: every worker reads its own contig. Plain gzip is limited by
@@ -204,7 +205,8 @@ Rules:
 `annotate` reads islands from a BED file (`chrom start end`; further columns,
 blank lines, `#`, `track` and `browser` lines are ignored; `-` reads stdin).
 The contigs come from `--genome SEQ` (with statistics) or from
-`--chrom-sizes FILE` (`name size` lines or a `.fai`; no statistics).
+`--chrom-sizes FILE` (`name size` lines or a `.fai`; no statistics, so not with
+`-f ucsc`).
 Overlapping input islands are an error; `--merge-gap 0` merges them.
 
 ```bash
@@ -346,7 +348,7 @@ A provenance line (tool version and every result-affecting parameter), then a
 header and one row per feature:
 
 ```
-## cpgisle 0.5.0 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
+## cpgisle 0.5.1 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
 #chrom	start	end	id	kind	side	parents	members	length	cpg	c	g	n	gc_fraction	cpg_fraction	obs_exp	score	p_value	algorithm
 planted	1200	1794	cgi_000001	island	.	.	.	594	72	205	207	0	0.6936	0.2424	1.0078	703	.	ucsc
 ```
@@ -532,6 +534,10 @@ Messages go to stderr; stdout carries only data. Exit codes: `0` success,
 parameter file), `2` usage error (unknown or conflicting options). Warnings
 (empty or all-N contigs, characters other than ACGTN, requested contigs not
 found) do not stop the run.
+
+An output file that is also an input, or two outputs with the same file name,
+are usage errors: writing would destroy the data. An input that cannot be
+opened leaves existing output files as they are.
 
 ## Web version
 
