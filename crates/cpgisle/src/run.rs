@@ -578,7 +578,9 @@ fn write_with_copies(
     info!("{}", kmer_message(&table, counted.iter().sum()));
     pool.install(|| held.fill(&table));
     if let Some(max) = kmer.max_copies {
-        warn!("{}", held.filter(max).message(max));
+        // Not inside `warn!`, which skips its arguments with `--quiet`.
+        let filtered = held.filter(max);
+        warn!("{}", filtered.message(max));
         if job.opts.annotates() {
             progress("annotating the islands left (third pass)");
             let src = Inputs {

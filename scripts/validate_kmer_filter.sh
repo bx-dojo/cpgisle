@@ -7,6 +7,7 @@
 #     parents and statistics included) as filtering the table and running
 #     `annotate`, the recipe the option replaces. Scores, p-values and the
 #     algorithm name, which `annotate` does not know, are left out.
+#  3. The run of step 2 with `-q`: the same file, byte for byte.
 #
 # Prerequisite: scripts/validate_formats.sh (hg38.fa with .fai).
 # Usage: [THREADS=16] scripts/validate_kmer_filter.sh [ALGORITHM...]
@@ -57,6 +58,7 @@ for alg in "$@"; do
     "$BIN" detect "$alg" "${common[@]}" --max-kmer-copies 3 -o "$out.3.bed" "$FA" 2> "$out.3.log"
     "$BIN" detect "$alg" "${common[@]}" --max-kmer-copies 5 "${regions[@]}" -o "$out.5.tsv" "$FA" \
         2> "$out.5.log"
+    "$BIN" detect "$alg" "${common[@]}" -q --max-kmer-copies 5 "${regions[@]}" -o "$out.5q.tsv" "$FA"
     awk -F'\t' '!/^#/ && $20 != "." && $20 <= 5 { print $1 "\t" $2 "\t" $3 }' "$out.all.tsv" > "$out.5.bed"
     "$BIN" annotate --islands "$out.5.bed" --genome "$FA" -q -t "$THREADS" "${regions[@]}" \
         -o "$out.recipe.tsv"
@@ -69,7 +71,13 @@ for alg in "$@"; do
         echo "$alg: features DIFFER from the recipe's"
         fail=1
     fi
+    if cmp -s "$out.5.tsv" "$out.5q.tsv"; then
+        echo "$alg: the same file with -q"
+    else
+        echo "$alg: a DIFFERENT file with -q"
+        fail=1
+    fi
     sed "s/^ *WARN /$alg: /" "$out.3.log" "$out.5.log"
-    rm "$out".all.tsv "$out".recipe.tsv "$out".5.tsv
+    rm "$out".all.tsv "$out".recipe.tsv "$out".5.tsv "$out".5q.tsv
 done
 exit $fail

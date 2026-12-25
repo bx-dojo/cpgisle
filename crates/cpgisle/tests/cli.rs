@@ -2309,6 +2309,31 @@ fn max_kmer_copies_works_with_every_format_and_reports_what_it_drops() {
 }
 
 #[test]
+fn quiet_does_not_change_what_max_kmer_copies_keeps() {
+    let file = repeats_fasta();
+    let genome = file.path().to_str().unwrap();
+    let run = |args: &[&str]| -> String {
+        let out = cpgisle().args(args).output().unwrap();
+        assert!(out.status.success());
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let all = run(&["detect", "ucsc", genome]);
+    let bed = temp_file(&all);
+    let islands = bed.path().to_str().unwrap();
+    let filter = ["--max-kmer-copies", "3", "--shores"];
+    for command in [
+        &["detect", "ucsc", genome][..],
+        &["annotate", "--islands", islands, "--genome", genome][..],
+    ] {
+        let loud = run(&[command, &filter[..]].concat());
+        let quiet = run(&[command, &filter[..], &["-q"][..]].concat());
+        assert_eq!(quiet, loud, "{command:?}");
+        let kept = loud.lines().filter(|l| l.contains("cgi_")).count();
+        assert!(0 < kept && kept < all.lines().count());
+    }
+}
+
+#[test]
 fn max_kmer_copies_usage_errors() {
     let genome = fixture("genome.fa");
     let genome = genome.to_str().unwrap();
