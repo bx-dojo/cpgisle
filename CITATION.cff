@@ -7,7 +7,7 @@ type: software
 authors:
   - given-names: Takaya
     family-names: Saito
-version: 0.5.0
+version: 0.5.1
 date-released: "2026-12-25"
 # Zenodo concept DOI: all versions, resolves to the latest.
 doi: 10.5281/zenodo.25026125
