@@ -6,6 +6,23 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+Optional filter on the k-mer copy number, to drop islands in repeats.
+
+### Added
+- `--max-kmer-copies N` for `detect` and `annotate --genome`: keep only islands
+  with a k-mer copy number of at most `N` (3 to 5 is a good start). Off by
+  default. Shores, shelves, open sea and clusters are made from the islands that
+  are left. It works with every output format and without `--measures kmer`
+  (DESIGN §7.5). Output without the option is unchanged.
+- User guide: how to choose the cut-off, what it does for each detector, its
+  limits, and what to state in a paper.
+
+### Changed
+- Library: `RunConfig` and `AnnotateConfig` have a field `kmer` (exclusion
+  pattern and cut-off) in place of `kmer_exclude`.
+
 ## [0.4.0] - 2026-12-24
 
 Optional quality measures per island: how often its sequence recurs in the
@@ -166,7 +183,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.4.0
 [0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.1

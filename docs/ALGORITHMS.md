@@ -470,8 +470,15 @@ Human Methylation Atlas for hg38), `ucsc`, all islands against those with
 Recall is the share of the labelled islands that are kept. The reference
 regions cover a limited set of tissues, so an island outside them is not
 necessarily a false one, and these precisions are probably too low. `≤ 1` is
-too strict: it drops more than half of the labelled human islands. cpgisle has
-no filter option for the measure (decision 2026-12-22).
+too strict: it drops more than half of the labelled human islands.
+
+`--max-kmer-copies N` keeps the islands with `kmer_copies ≤ N` and drops those
+without a value (DESIGN §7.5; decision 2026-12-23, replacing that of 2026-12-22
+against a filter option). There is no default cut-off. One learned per run
+without labels (a Gaussian mixture) is not better than a fixed one: over five
+detectors and hg19, hg38, mm9 and danRer7 it has the higher Matthews correlation
+in 6 of 20 cases against `≤ 3` and in 4 of 20 against `≤ 5`, so cpgisle has no
+mixture model (cpgisle-analyses `reports/island-measures.md`, commit 5d32337).
 
 ### Validation (M10)
 `scripts/validate_measures.sh`: hg38, `ucsc`, against the prototype's table for

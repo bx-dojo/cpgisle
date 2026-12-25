@@ -36,6 +36,25 @@ pub struct PipelineOptions {
     pub chunk_size: u64,
 }
 
+impl PipelineOptions {
+    /// Whether anything is derived from the islands: flanks, open sea or
+    /// clusters.
+    pub fn annotates(&self) -> bool {
+        self.flanks.shores || self.flanks.shelves || self.flanks.open_sea || self.cluster.is_some()
+    }
+
+    /// These options without flanks, open sea and clusters, which
+    /// [`annotate_islands`] can add later.
+    #[must_use]
+    pub fn islands_only(self) -> Self {
+        Self {
+            flanks: FlankParams::default(),
+            cluster: None,
+            ..self
+        }
+    }
+}
+
 /// Features (and optional track) of one contig, in output order.
 #[derive(Debug, Clone, Default)]
 pub struct ContigResult {
@@ -124,47 +143,69 @@ pub fn annotate_contig(
             algorithm: target.algorithm,
         })
         .collect();
+    fill_statistics(target, &mut features, opts);
+    annotate_islands(target, features, opts)
+}
+
+/// Add the flanks, open sea and clusters of `islands` (island features of one
+/// contig, sorted by start, not overlapping), and return all features in
+/// output order. The islands themselves are left as they are.
+pub fn annotate_islands(
+    target: &Target,
+    islands: Vec<Feature>,
+    opts: &PipelineOptions,
+) -> Vec<Feature> {
     let spans: Vec<Interval> = islands.iter().map(|i| (i.start, i.end)).collect();
     let mut regions: Vec<Region> = flanks(&spans, target.len, &opts.flanks);
     if let Some(p) = opts.cluster {
         regions.extend(clusters(&spans, p));
     }
-    features.extend(regions.into_iter().map(|r| Feature {
-        contig_idx: target.contig_idx,
-        start: r.start,
-        end: r.end,
-        kind: r.kind,
-        side: r.side,
-        stats: None,
-        parents: r.parents,
-        members: r.members,
-        score: None,
-        p_value: None,
-        measures: IslandMeasures::default(),
-        algorithm: target.algorithm,
-    }));
-    if let Some(seq) = target.seq {
-        let chunk = opts.chunk_size;
-        let fill = |f: &mut Feature| {
-            f.stats = Some(IslandStats::compute_chunked(
-                seq,
-                f.start,
-                f.end,
-                opts.formula,
-                chunk,
-            ));
-            if opts.measures.flank_contrast && f.kind == FeatureKind::Island {
-                f.measures.flank_contrast = flank_contrast(seq, f.start, f.end);
-            }
-        };
-        if chunk == 0 {
-            features.iter_mut().for_each(fill);
-        } else {
-            features.par_iter_mut().for_each(fill);
-        }
-    }
+    let mut added: Vec<Feature> = regions
+        .into_iter()
+        .map(|r| Feature {
+            contig_idx: target.contig_idx,
+            start: r.start,
+            end: r.end,
+            kind: r.kind,
+            side: r.side,
+            stats: None,
+            parents: r.parents,
+            members: r.members,
+            score: None,
+            p_value: None,
+            measures: IslandMeasures::default(),
+            algorithm: target.algorithm,
+        })
+        .collect();
+    fill_statistics(target, &mut added, opts);
+    let mut features = islands;
+    features.extend(added);
     sort_features(&mut features);
     features
+}
+
+/// Statistics of `features` and, on request, the islands' flank contrast, if
+/// the sequence is known.
+fn fill_statistics(target: &Target, features: &mut [Feature], opts: &PipelineOptions) {
+    let Some(seq) = target.seq else { return };
+    let chunk = opts.chunk_size;
+    let fill = |f: &mut Feature| {
+        f.stats = Some(IslandStats::compute_chunked(
+            seq,
+            f.start,
+            f.end,
+            opts.formula,
+            chunk,
+        ));
+        if opts.measures.flank_contrast && f.kind == FeatureKind::Island {
+            f.measures.flank_contrast = flank_contrast(seq, f.start, f.end);
+        }
+    };
+    if chunk == 0 {
+        features.iter_mut().for_each(fill);
+    } else {
+        features.par_iter_mut().for_each(fill);
+    }
 }
 
 #[cfg(test)]

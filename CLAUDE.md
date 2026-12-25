@@ -58,6 +58,7 @@ scripts/validate_formats.sh                  # M5: FASTA/bgzip/2bit identical, t
 scripts/validate_chunking.sh                 # M6: identical output for every --chunk-size, scaling (hg38)
 scripts/validate_hmm.sh                      # M7: planted-island simulations, HMM on hg38, track → bigWig
 scripts/validate_measures.sh [ALGORITHM...]   # M10: --measures vs our Python prototype (cpgisle-analyses), hg38
+scripts/validate_kmer_filter.sh [ALGORITHM...] # M11: --max-kmer-copies vs reference counts and the annotate recipe, hg38
 scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BED; score_islands.py scores calls
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 scripts/build_web.sh                         # M9: web app (wasm32 + wasm-bindgen CLI, pinned version) → target/web

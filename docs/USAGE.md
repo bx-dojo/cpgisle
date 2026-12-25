@@ -216,8 +216,8 @@ cpgisle annotate --islands cpgIslandExt.bed --chrom-sizes hg38.fa.fai \
 
 A detector reports every stretch that meets its criteria, repeats included.
 `--measures` adds columns that help to tell them apart, for `detect` and for
-`annotate --genome` (so also for islands from another tool). They never change
-which islands are reported.
+`annotate --genome` (so also for islands from another tool). The columns never
+change which islands are reported; `--max-kmer-copies` (below) does.
 
 | `--measures` | column | meaning |
 |---|---|---|
@@ -250,21 +250,57 @@ soft-masking.
 - The input is read twice, so it cannot be standard input, and the features
   are written at the end.
 
-**Using the values.** In human, mouse and zebrafish, islands with a low copy
-number overlap experimentally non-methylated regions far more often. For
-`ucsc`, keeping those with `kmer_copies` ≤ 5 raised the overlapping share from
-0.41 to 0.73 in hg38 and from 0.16 to 0.46 in zebrafish (danRer7), and kept 94%
-and 83% of the overlapping islands. A cut-off of 1 is too strict: it drops more
-than half of them in human. Those experiments cover a limited set of tissues, so
-an island outside their regions is not necessarily a false one. There is no
-filter option; filter the table, and pass the result to `annotate` for shores
-and clusters (islands without a value are dropped here):
+**Filtering.** `--max-kmer-copies N` keeps only the islands with a copy number
+of at most `N`, for `detect` and `annotate --genome`:
 
 ```bash
-awk -F'\t' '!/^#/ && $20 != "." && $20 <= 5 { print $1 "\t" $2 "\t" $3 }' \
-    islands.tsv > low_copy.bed
-cpgisle annotate --islands low_copy.bed --genome hg38.fa --shores -f tsv
+cpgisle detect ucsc --max-kmer-copies 5 --shores -o islands.bed \
+    --kmer-exclude-regex '_(alt|fix|hap\d*)$' hg38.fa
 ```
+
+- It is off by default: the detectors report what their published methods define.
+- Islands are merged (`--merge-gap`) before the filter. Shores, shelves, open sea
+  and clusters are made after it, from the islands that are left, and IDs have
+  no gaps.
+- Islands without a copy number are dropped. The number of islands dropped is
+  printed to standard error (not with `-q`).
+- It works with every output format. The copy numbers are written only with
+  `--measures kmer`.
+- The advice for `kmer` above applies: whole assembly, a file rather than
+  standard input. The input is read once more if shores, shelves, open sea or
+  clusters are requested.
+- The score track of `detect hmm --track` is not filtered.
+
+**Choosing N.** Start with 3 to 5; the lower one is stricter. Both work in human,
+mouse and zebrafish. A cut-off of 1 is too strict: it drops more than half of the
+experimentally supported islands in human. Look at the distribution of
+`kmer_copies` first (`--measures kmer -f tsv`).
+
+Passing the filter means "not repeated", not "a real island". How much it helps
+depends on the detector and the genome. At `N` = 5, the share of islands that
+overlap experimentally non-methylated regions, before → after, and in brackets
+the share of the overlapping islands that is kept:
+
+| detector | hg38 | danRer7 |
+|---|---|---|
+| `ucsc` | 0.41 → 0.73 (94%) | 0.16 → 0.46 (83%) |
+| `ggf` | 0.14 → 0.37 (84%) | 0.09 → 0.17 (79%) |
+| `takai-jones` | 0.72 → 0.84 (97%) | 0.14 → 0.43 (89%) |
+| `cpgcluster` | 0.29 → 0.52 (92%) | 0.13 → 0.37 (82%) |
+| `hmm` | 0.40 → 0.54 (97%) | 0.15 → 0.44 (80%) |
+
+In danRer7, 54% of the `ucsc` islands kept are still outside the experimental
+regions. Those experiments cover a limited set of tissues, so an island outside
+their regions is not necessarily a false one.
+
+Limits: this was tested only in human, mouse and zebrafish. In a polyploid
+genome, or an assembly with many duplicated or uncollapsed sequences, real
+islands may occur in several copies, and 5 may be too strict. We expect this but
+have not tested it.
+
+In a paper, state the cut-off, the cpgisle version, and which sequences were left
+out of the counts. `tsv`, `gff3` and `json` output records all three at the start
+(unless `--no-header` is given); `bed`, `ucsc` and `ndjson` do not.
 
 `flank_contrast` is for looking at, not for filtering: in human and mouse the
 non-methylated islands have the lower contrast for most detectors, in zebrafish
@@ -310,7 +346,7 @@ A provenance line (tool version and every result-affecting parameter), then a
 header and one row per feature:
 
 ```
-## cpgisle 0.4.0 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
+## cpgisle 0.5.0 detect ucsc min_length=200 min_gc=0.5 … inputs=planted.fa
 #chrom	start	end	id	kind	side	parents	members	length	cpg	c	g	n	gc_fraction	cpg_fraction	obs_exp	score	p_value	algorithm
 planted	1200	1794	cgi_000001	island	.	.	.	594	72	205	207	0	0.6936	0.2424	1.0078	703	.	ucsc
 ```

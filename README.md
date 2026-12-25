@@ -29,7 +29,8 @@ writes the common genomics formats.
   size.
 - **Quality measures** for any detector's islands, without a repeat
   annotation: how often an island's sequence recurs in the genome, and its CpG
-  density against its flanks (`--measures`).
+  density against its flanks (`--measures`). Repeated islands can be filtered
+  out (`--max-kmer-copies`).
 - **Formats**: FASTA (plain, gzip, bgzip, bzip2, xz, zstd, stdin), indexed
   FASTA (`.fai`, `.gzi`), 2bit. Output as BED, UCSC table, TSV, GFF3,
   JSON/NDJSON or bedGraph, optionally bgzip-compressed for tabix.
@@ -45,12 +46,6 @@ writes the common genomics formats.
 cargo install cpgisle                 # from crates.io (Rust ≥ 1.85)
 conda install -c bioconda cpgisle     # Bioconda
 ```
-
-> **Note:** the Bioconda package of version 0.3.1 is missing for Linux x86_64
-> (`linux-64`); its upload failed. It is available for Linux aarch64 and
-> macOS (x86_64, arm64), and Linux x86_64 will be included from the next
-> release. Until then, on Linux x86_64 use `cargo install` or a prebuilt
-> binary.
 
 Prebuilt binaries for Linux (x86_64, aarch64), macOS (x86_64, arm64) and
 Windows (x86_64) are attached to each

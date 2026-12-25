@@ -258,6 +258,16 @@ impl OutputConfig {
     }
 }
 
+/// Counting the k-mers of the input for the islands' copy numbers
+/// (DESIGN §8.6): for the column (`--measures kmer`), the filter, or both.
+#[derive(Debug, Clone, Default)]
+pub struct KmerCounting {
+    /// Sequences left out of the counts (`--kmer-exclude-regex`).
+    pub exclude: Option<Regex>,
+    /// Keep only islands with at most this copy number (`--max-kmer-copies`).
+    pub max_copies: Option<f64>,
+}
+
 /// Validated configuration of a `detect` run.
 #[derive(Debug, Clone)]
 pub struct RunConfig {
@@ -273,8 +283,8 @@ pub struct RunConfig {
     pub algorithm: AlgorithmParams,
     /// Statistics formula, merging, flanks and clusters.
     pub pipeline: PipelineOptions,
-    /// Sequences left out of the k-mer counts (`--kmer-exclude-regex`).
-    pub kmer_exclude: Option<Regex>,
+    /// K-mer counting, if the copy numbers are needed.
+    pub kmer: Option<KmerCounting>,
     /// Output settings.
     pub output: OutputConfig,
     /// Score track output (`detect hmm --track`).
@@ -310,9 +320,9 @@ impl RunConfig {
         check_stdin(&c.inputs)?;
         let mut pipeline =
             pipeline_options(&c.annotation, formula, true, c.performance.chunk_size)?;
-        let kmer_exclude;
-        (pipeline.measures, kmer_exclude) = measures(&c.measures, &c.output)?;
-        if pipeline.measures.kmer_copies {
+        let kmer;
+        (pipeline.measures, kmer) = measures(&c.measures, &c.output)?;
+        if kmer.is_some() {
             check_rereadable(&c.inputs)?;
         }
         let track = match alg {
@@ -343,7 +353,7 @@ impl RunConfig {
             selection: contig_selection(s)?,
             algorithm,
             pipeline,
-            kmer_exclude,
+            kmer,
             output,
             track,
             threads: c.performance.threads,
@@ -366,7 +376,7 @@ impl RunConfig {
             self.algorithm.describe()
         );
         describe_annotation(&mut s, &self.pipeline);
-        describe_measures(&mut s, self.pipeline.measures, self.kmer_exclude.as_ref());
+        describe_measures(&mut s, self.pipeline.measures, self.kmer.as_ref());
         describe_inputs(&mut s, self.pipeline.formula, self.mask, &self.inputs);
         describe_selection(&mut s, &self.selection);
         s
@@ -400,8 +410,8 @@ pub struct AnnotateConfig {
     pub selection: ContigSelection,
     /// Statistics formula, merging, flanks and clusters.
     pub pipeline: PipelineOptions,
-    /// Sequences left out of the k-mer counts (`--kmer-exclude-regex`).
-    pub kmer_exclude: Option<Regex>,
+    /// K-mer counting, if the copy numbers are needed.
+    pub kmer: Option<KmerCounting>,
     /// Output settings.
     pub output: OutputConfig,
     /// Worker threads (0 = all logical cores).
@@ -445,15 +455,15 @@ impl AnnotateConfig {
         };
         let formula = obs_exp_formula(a.statistics.obs_exp_formula);
         let mut pipeline = pipeline_options(&a.annotation, formula, false, DEFAULT_CHUNK_SIZE)?;
-        let kmer_exclude;
-        (pipeline.measures, kmer_exclude) = measures(&a.measures, &a.output)?;
+        let kmer;
+        (pipeline.measures, kmer) = measures(&a.measures, &a.output)?;
         match &reference {
-            Reference::Genome { path, .. } if pipeline.measures.kmer_copies => {
+            Reference::Genome { path, .. } if kmer.is_some() => {
                 check_rereadable(std::slice::from_ref(path))?;
             }
-            Reference::ChromSizes(_) if pipeline.measures.any() => {
+            Reference::ChromSizes(_) if pipeline.measures.any() || kmer.is_some() => {
                 return Err(UsageError::conflict(
-                    "--measures needs the sequence; use --genome",
+                    "--measures and --max-kmer-copies need the sequence; use --genome",
                 ));
             }
             _ => {}
@@ -464,7 +474,7 @@ impl AnnotateConfig {
             reference,
             selection: contig_selection(s)?,
             pipeline,
-            kmer_exclude,
+            kmer,
             output,
             threads: a.threads,
             progress: false,
@@ -483,7 +493,7 @@ impl AnnotateConfig {
             basename(&self.islands)
         );
         describe_annotation(&mut s, &self.pipeline);
-        describe_measures(&mut s, self.pipeline.measures, self.kmer_exclude.as_ref());
+        describe_measures(&mut s, self.pipeline.measures, self.kmer.as_ref());
         match &self.reference {
             Reference::Genome { path, mask, .. } => {
                 describe_inputs(
@@ -874,8 +884,8 @@ fn describe_annotation(s: &mut String, p: &PipelineOptions) {
     }
 }
 
-/// Provenance: island measures.
-fn describe_measures(s: &mut String, set: MeasureSet, kmer_exclude: Option<&Regex>) {
+/// Provenance: island measures and the filter on the copy number.
+fn describe_measures(s: &mut String, set: MeasureSet, kmer: Option<&KmerCounting>) {
     let names: Vec<&str> = [(set.kmer_copies, "kmer"), (set.flank_contrast, "flank")]
         .into_iter()
         .filter_map(|(on, name)| on.then_some(name))
@@ -883,8 +893,11 @@ fn describe_measures(s: &mut String, set: MeasureSet, kmer_exclude: Option<&Rege
     if !names.is_empty() {
         let _ = write!(s, " measures={}", names.join(","));
     }
-    if let Some(re) = kmer_exclude {
+    if let Some(re) = kmer.and_then(|k| k.exclude.as_ref()) {
         let _ = write!(s, " kmer_exclude_regex={}", re.as_str());
+    }
+    if let Some(max) = kmer.and_then(|k| k.max_copies) {
+        let _ = write!(s, " max_kmer_copies={max}");
     }
 }
 
@@ -957,8 +970,11 @@ fn regex(option: &str, re: Option<&str>) -> Result<Option<Regex>, UsageError> {
         .transpose()
 }
 
-/// `--measures` and `--kmer-exclude-regex`.
-fn measures(m: &MeasureOpts, o: &OutputOpts) -> Result<(MeasureSet, Option<Regex>), UsageError> {
+/// `--measures`, `--kmer-exclude-regex` and `--max-kmer-copies`.
+fn measures(
+    m: &MeasureOpts,
+    o: &OutputOpts,
+) -> Result<(MeasureSet, Option<KmerCounting>), UsageError> {
     let set = MeasureSet {
         kmer_copies: m.measures.contains(&cli::Measure::Kmer),
         flank_contrast: m.measures.contains(&cli::Measure::Flank),
@@ -974,21 +990,34 @@ fn measures(m: &MeasureOpts, o: &OutputOpts) -> Result<(MeasureSet, Option<Regex
              or ndjson, or -f bed with --bed-extra",
         ));
     }
-    if m.kmer_exclude_regex.is_some() && !set.kmer_copies {
+    let max_copies = m.max_kmer_copies;
+    if max_copies.is_some_and(|n| !n.is_finite() || n < 0.0) {
+        return Err(UsageError::invalid(
+            "--max-kmer-copies must be a number of at least 0",
+        ));
+    }
+    let counting = set.kmer_copies || max_copies.is_some();
+    if m.kmer_exclude_regex.is_some() && !counting {
         return Err(UsageError::conflict(
-            "--kmer-exclude-regex only applies with --measures kmer",
+            "--kmer-exclude-regex only applies with --measures kmer or --max-kmer-copies",
         ));
     }
     let exclude = regex("--kmer-exclude-regex", m.kmer_exclude_regex.as_deref())?;
-    Ok((set, exclude))
+    Ok((
+        set,
+        counting.then_some(KmerCounting {
+            exclude,
+            max_copies,
+        }),
+    ))
 }
 
-/// The k-mer pass reads the sequence twice (DESIGN §8.6).
+/// The sequence is read again to count its k-mers (DESIGN §8.6).
 fn check_rereadable(inputs: &[PathBuf]) -> Result<(), UsageError> {
     if inputs.iter().any(|p| p.as_os_str() == "-") {
         return Err(UsageError::conflict(
-            "--measures kmer reads the sequence twice, which standard input does not allow; \
-             use a file",
+            "--measures kmer and --max-kmer-copies read the sequence more than once, which \
+             standard input does not allow; use a file",
         ));
     }
     Ok(())

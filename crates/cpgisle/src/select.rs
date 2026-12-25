@@ -12,7 +12,7 @@ use tracing::debug;
 use crate::config::ContigSelection;
 
 /// Resolved contig selection.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Selection {
     /// Requested names, in the order given, and as a set.
     pub names: Option<(Vec<String>, HashSet<String>)>,
@@ -51,6 +51,16 @@ impl Selection {
             exclude: exclude.cloned(),
         });
         self
+    }
+
+    /// The same contigs without measuring what is counted, so that reading
+    /// can stop when every requested name was found.
+    #[must_use]
+    pub fn without_counted(&self) -> Self {
+        Self {
+            counted: None,
+            ..self.clone()
+        }
     }
 
     /// Resolve `sel`; `names_file` is the text of `--contigs-file`, which
