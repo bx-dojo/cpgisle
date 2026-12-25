@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-25
+
 Fixes from a review of the whole source code. Two of them concern lost data:
 part of a compressed file could be left out, and an input file could be
 overwritten.
@@ -215,7 +217,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.5.1
 [0.5.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.4.0
 [0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2

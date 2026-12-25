@@ -803,9 +803,9 @@ selection options are skipped. The `algorithm` column is `.`.
 lists islands only, so it is rejected together with flank or cluster options.
 
 Output files (`-o`, `--prefix`, `--track`) must differ from every file that is
-read and from each other, whatever path names them (links, `..`): a usage
-error. Inputs are opened before any output file is created, so an input that
-cannot be opened leaves existing files alone.
+read and from each other, whatever path names them (links, `..`; hard links
+not on Windows): a usage error. Inputs are opened before any output file is
+created, so an input that cannot be opened leaves existing files alone.
 
 `-f ucsc` holds statistics and is therefore rejected with `annotate
 --chrom-sizes`.

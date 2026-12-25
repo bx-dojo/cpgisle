@@ -2421,6 +2421,7 @@ fn outputs_must_not_overwrite_inputs_or_each_other() {
     for (args, msg) in [
         ("detect ucsc g.fa -o g.fa", read),
         ("detect ucsc g.fa -o ./sub/../g.fa", read),
+        #[cfg(unix)]
         ("detect ucsc g.fa -o hard.fa", read),
         #[cfg(unix)]
         ("detect ucsc link.fa -o g.fa", read),
