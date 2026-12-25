@@ -23,6 +23,6 @@ mkdir -p "$out"
 "$bindgen" --target web --no-typescript --out-dir "$out/pkg" \
   target/wasm32-unknown-unknown/release/cpgisle_web.wasm
 cp -r crates/cpgisle-web/www/. "$out/"
-# Lets Node import the bindings as an ES module (tests/smoke.mjs).
-printf '{"type":"module"}\n' > "$out/pkg/package.json"
+# Lets Node import the bindings as an ES module (tests/*.mjs).
+printf '{"type":"module"}\n' > "$out/package.json"
 echo "web app: $out/index.html ($(du -h "$out/pkg/cpgisle_web_bg.wasm" | cut -f1) wasm)"

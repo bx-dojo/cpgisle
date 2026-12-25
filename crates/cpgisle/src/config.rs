@@ -21,7 +21,7 @@ use cpgisle_core::profile::{Metric, ProfileParams};
 use cpgisle_core::region::FeatureKind;
 use cpgisle_core::seq::MaskPolicy;
 use cpgisle_core::stats::ObsExpFormula;
-use cpgisle_io::input::InputFormat;
+use cpgisle_io::input::{InputFormat, reads_once};
 use cpgisle_io::output::{OutputFormat, WriterOptions, kind_file_part};
 use regex::Regex;
 
@@ -235,6 +235,26 @@ pub struct OutputConfig {
 }
 
 impl OutputConfig {
+    /// The file of one kind with `--prefix`.
+    pub fn prefix_file(&self, prefix: &str, kind: FeatureKind) -> PathBuf {
+        PathBuf::from(format!(
+            "{prefix}.{}.{}",
+            kind_file_part(kind),
+            self.format.extension()
+        ))
+    }
+
+    /// Every file that is written.
+    fn files(&self) -> Vec<PathBuf> {
+        match &self.target {
+            OutputTarget::Single(path) => path.iter().cloned().collect(),
+            OutputTarget::Prefix(prefix) => self
+                .kinds
+                .iter()
+                .map(|&kind| self.prefix_file(prefix, kind))
+                .collect(),
+        }
+    }
     /// Writer options for the single stream (`None`) or one kind's file.
     pub fn writer_options(&self, kind: Option<FeatureKind>) -> WriterOptions {
         let track_line = self.track_label.as_ref().map(|label| match kind {
@@ -346,6 +366,17 @@ impl RunConfig {
             ));
         }
         let output = output_config(&c.output, &pipeline, alg.name(), track.is_some())?;
+        let mut outputs = output.files();
+        outputs.extend(track.iter().filter_map(|t| t.path.clone()));
+        let mut read: Vec<&PathBuf> = c.inputs.iter().chain(&s.contigs_file).collect();
+        if let AlgorithmParams::Hmm {
+            model_file: Some(path),
+            ..
+        } = &algorithm
+        {
+            read.push(path);
+        }
+        check_files(&read, &outputs)?;
         let mut cfg = Self {
             inputs: c.inputs.clone(),
             input_format: input_format(s),
@@ -468,7 +499,20 @@ impl AnnotateConfig {
             }
             _ => {}
         }
+        if matches!(reference, Reference::ChromSizes(_))
+            && a.output.format == cli::OutputFormat::Ucsc
+        {
+            return Err(UsageError::conflict(
+                "-f ucsc holds statistics, which need the sequence; use --genome or another format",
+            ));
+        }
         let output = output_config(&a.output, &pipeline, "annotate", false)?;
+        let read: Vec<&PathBuf> = std::iter::once(&a.islands)
+            .chain(&a.genome)
+            .chain(&a.chrom_sizes)
+            .chain(&s.contigs_file)
+            .collect();
+        check_files(&read, &output.files())?;
         let mut cfg = Self {
             islands: a.islands.clone(),
             reference,
@@ -559,6 +603,8 @@ impl StatsConfig {
             describe_selection(&mut s, &cfg.selection);
             cfg.provenance = Some(s);
         }
+        let read: Vec<&PathBuf> = a.inputs.iter().chain(&a.sequence.contigs_file).collect();
+        check_files(&read, cfg.output.as_slice())?;
         Ok(cfg)
     }
 }
@@ -620,10 +666,10 @@ impl HmmFitConfig {
             FitMethod::Labelled(bed.clone())
         } else {
             {
-                if a.genome.as_os_str() == "-" {
+                if reads_once(&a.genome) {
                     return Err(UsageError::invalid(
                         "--baum-welch reads the genome once per iteration; it cannot be \
-                         standard input",
+                         standard input or a pipe",
                     ));
                 }
                 if !(a.tolerance.is_finite() && a.tolerance >= 0.0) {
@@ -644,6 +690,13 @@ impl HmmFitConfig {
                 "standard input (-) can be read only once",
             ));
         }
+        let output = output_path(a.output.as_ref());
+        let read: Vec<&PathBuf> = std::iter::once(&a.genome)
+            .chain(&a.islands)
+            .chain(&a.params)
+            .chain(&a.sequence.contigs_file)
+            .collect();
+        check_files(&read, output.as_slice())?;
         Ok(Self {
             genome: a.genome.clone(),
             input_format: input_format(&a.sequence),
@@ -652,7 +705,7 @@ impl HmmFitConfig {
             method,
             pseudocount: a.pseudocount,
             break_n: a.break_n,
-            output: output_path(a.output.as_ref()),
+            output,
             threads: a.performance.threads,
             chunk_size: a.performance.chunk_size,
         })
@@ -810,6 +863,8 @@ impl ProfileConfig {
             threads: a.threads,
             chunk_size: a.chunk_size,
         };
+        let read: Vec<&PathBuf> = a.inputs.iter().chain(&a.sequence.contigs_file).collect();
+        check_files(&read, &cfg.output_files())?;
         if !a.no_header {
             cfg.provenance = Some(cfg.describe());
         }
@@ -829,6 +884,25 @@ impl ProfileConfig {
         describe_inputs(&mut s, self.formula, self.mask, &self.inputs);
         describe_selection(&mut s, &self.selection);
         s
+    }
+
+    /// The file of one metric with `--prefix`.
+    pub fn prefix_file(prefix: &str, metric: Metric) -> PathBuf {
+        PathBuf::from(format!("{prefix}.{}.bedgraph", metric.cli_name()))
+    }
+
+    /// Every file that is written.
+    fn output_files(&self) -> Vec<PathBuf> {
+        match &self.output {
+            ProfileOutput::Tsv(path) | ProfileOutput::BedGraph(path) => {
+                path.iter().cloned().collect()
+            }
+            ProfileOutput::BedGraphPrefix(prefix) => self
+                .metrics
+                .iter()
+                .map(|&m| Self::prefix_file(prefix, m))
+                .collect(),
+        }
     }
 
     /// The `track` line of a metric's bedGraph.
@@ -1014,10 +1088,10 @@ fn measures(
 
 /// The sequence is read again to count its k-mers (DESIGN §8.6).
 fn check_rereadable(inputs: &[PathBuf]) -> Result<(), UsageError> {
-    if inputs.iter().any(|p| p.as_os_str() == "-") {
+    if inputs.iter().any(|p| reads_once(p)) {
         return Err(UsageError::conflict(
             "--measures kmer and --max-kmer-copies read the sequence more than once, which \
-             standard input does not allow; use a file",
+             standard input and pipes do not allow; use a file",
         ));
     }
     Ok(())
@@ -1169,6 +1243,67 @@ fn check_stdin(inputs: &[PathBuf]) -> Result<(), UsageError> {
     Ok(())
 }
 
+/// No output file may be one of the files that are read (creating it would
+/// destroy the input), and no two outputs may go to the same file.
+fn check_files(read: &[&PathBuf], outputs: &[PathBuf]) -> Result<(), UsageError> {
+    for (i, out) in outputs.iter().enumerate() {
+        if let Some(input) = read.iter().find(|p| same_file(p, out)) {
+            return Err(UsageError::conflict(format!(
+                "the output file {} is also read as {}; writing it would destroy the input",
+                out.display(),
+                input.display()
+            )));
+        }
+        if let Some(other) = outputs[..i].iter().find(|p| same_file(p, out)) {
+            return Err(UsageError::conflict(format!(
+                "two outputs would be written to the same file ({} and {}); choose different names",
+                other.display(),
+                out.display()
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// True if both paths name the same regular file, whether or not it exists
+/// yet. Devices and pipes (`/dev/null`) can be shared.
+fn same_file(a: &Path, b: &Path) -> bool {
+    if a.as_os_str() == "-" || b.as_os_str() == "-" {
+        return false;
+    }
+    if let (Ok(ma), Ok(mb)) = (std::fs::metadata(a), std::fs::metadata(b)) {
+        if !ma.is_file() || !mb.is_file() {
+            return false;
+        }
+        // Hard links are one file with several paths.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            return (ma.dev(), ma.ino()) == (mb.dev(), mb.ino());
+        }
+    }
+    resolved(a) == resolved(b)
+}
+
+/// The path without symbolic links, `.` and `..`, as far as it exists.
+fn resolved(path: &Path) -> PathBuf {
+    if let Ok(p) = path.canonicalize() {
+        return p;
+    }
+    let dir = match path.parent() {
+        Some(d) if !d.as_os_str().is_empty() => d,
+        _ => Path::new("."),
+    };
+    match (dir.canonicalize(), path.file_name()) {
+        (Ok(dir), Some(name)) => dir.join(name),
+        // Compares component by component, so `./x` and `x` are still equal.
+        _ => path
+            .components()
+            .filter(|c| !matches!(c, std::path::Component::CurDir))
+            .collect(),
+    }
+}
+
 /// `hmm` detector parameters (filters inclusive; ALGORITHMS §4.2).
 fn hmm_params(a: &HmmArgs, formula: ObsExpFormula) -> AlgorithmParams {
     let t = a.thresholds.values();
@@ -1256,10 +1391,10 @@ fn cpgcluster_params(a: &CpgclusterArgs) -> Result<CpgclusterParams, UsageError>
         cli::StatsScope::Contig => StatsScope::Contig,
         cli::StatsScope::Genome => StatsScope::Genome,
     };
-    if scope == StatsScope::Genome && a.common.inputs.iter().any(|p| p.as_os_str() == "-") {
+    if scope == StatsScope::Genome && a.common.inputs.iter().any(|p| reads_once(p)) {
         return Err(UsageError::conflict(
             "--stats-scope genome reads the input twice and cannot be used with standard \
-             input (-); use a file or --stats-scope contig",
+             input (-) or a pipe; use a file or --stats-scope contig",
         ));
     }
     Ok(CpgclusterParams {

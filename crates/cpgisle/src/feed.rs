@@ -1,6 +1,6 @@
 //! Feeding contigs to the workers (DESIGN §8.1, §8.2).
 //!
-//! [`produce`] opens every input and sends one event per contig (and per empty
+//! [`open_all`] opens every input; [`produce`] sends one event per contig (and per empty
 //! input, plus a final [`Event::ReaderDone`]) with a sequence number; the
 //! collector handles events strictly in sequence order, so output is the same
 //! for any number of threads and for either way of reading:
@@ -145,8 +145,13 @@ fn reader_done<T>(adm: Admission, required: &[String]) -> Event<T> {
     }
 }
 
-/// Open every input.
-fn open_all(src: &Inputs) -> anyhow::Result<Vec<Source>> {
+/// Open every input, for [`produce`]. Runs that write open their inputs
+/// before they create an output file, so a mistyped input name leaves existing
+/// files alone.
+///
+/// # Errors
+/// If an input cannot be opened or is not a sequence file.
+pub fn open_all(src: &Inputs) -> anyhow::Result<Vec<Source>> {
     src.paths
         .iter()
         .map(|p| {
@@ -163,11 +168,13 @@ fn open_all(src: &Inputs) -> anyhow::Result<Vec<Source>> {
         .collect()
 }
 
-/// Open the inputs and send every admitted contig, processed by `process` on
+/// Send every admitted contig of `sources` (from [`open_all`]), processed by `process` on
 /// the pool, to `events` (module docs). Returns when everything was sent or
 /// `cancel` was set.
+#[allow(clippy::too_many_arguments)]
 pub fn produce<T: Send>(
     src: &Inputs,
+    sources: Vec<Source>,
     sel: &Selection,
     required: &[String],
     pool: &rayon::ThreadPool,
@@ -175,13 +182,6 @@ pub fn produce<T: Send>(
     cancel: &AtomicBool,
     process: &(dyn Fn(Work) -> anyhow::Result<T> + Sync),
 ) {
-    let sources = match open_all(src) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = events.send((0, Event::Failed(e)));
-            return;
-        }
-    };
     if sources.iter().all(|s| matches!(s, Source::Indexed(_))) {
         let indexed: Vec<Box<dyn RandomAccess>> = sources
             .into_iter()

@@ -478,8 +478,8 @@ copy of each contig in flight.
 | Format | Detection | Access | Crate (candidate) | Milestone |
 |---|---|---|---|---|
 | FASTA (plain) | first byte `>` | sequential | `needletail` | M1 |
-| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` (features `flate2`, `bzip2`, `xz2`, `zstd`) | M1 (gz), M5 (rest) |
-| stdin `-` | sniffed | sequential | `needletail` | M1 |
+| FASTA .gz / .bz2 / .xz / .zst | magic bytes | sequential | `needletail` on `flate2`, `bzip2`, `liblzma`, `zstd` | M1 (gz), M5 (rest) |
+| stdin `-`, pipes | sniffed | sequential | `needletail` | M1 |
 | FASTA + `.fai` | index present | random | own `.fai` reader | M5 |
 | bgzip FASTA + `.fai` + `.gzi` | BGZF magic + index | random | own `.fai` reader on `noodles-bgzf` | M5 |
 | 2bit | magic `0x1A412743` | random | own reader (versions 0 and 1) | M5 |
@@ -487,9 +487,14 @@ copy of each contig in flight.
 
 - Format is sniffed from **content (magic bytes)**, not extension; `--input-format`
   overrides. Index files are found by name: `<path>.fai`, `<path>.gzi`
-  (samtools/htslib convention). An index that does not match its FASTA (line
-  lengths, record end) is an error asking to rebuild it, never a silently
-  wrong sequence. 2bit needs a file (not stdin).
+  (samtools/htslib convention). An index that does not match its FASTA (names,
+  line lengths, record ends, sequences after the last indexed one) is an error
+  asking to rebuild it, never a silently wrong or missing sequence. 2bit needs
+  a file (not stdin or a pipe).
+- Compressed files are read to the end, however many compressed streams they
+  are made of (`bgzip`, `pbzip2`, files joined with `cat`).
+- Runs that read the input more than once (`--stats-scope genome`, k-mer
+  counts, `hmm-fit --baum-welch`) refuse stdin and pipes.
 - Multiple input files allowed; contig names must be unique across all inputs
   (error otherwise; an optional `--allow-duplicate-names` renames with a suffix).
 - Contig filters: `--contigs chr1,chr2`, `--contigs-file`, `--exclude-regex`,
@@ -797,6 +802,14 @@ selection options are skipped. The `algorithm` column is `.`.
 (`-f ucsc`). IDs and parents are the same as in single-stream output. `-f ucsc`
 lists islands only, so it is rejected together with flank or cluster options.
 
+Output files (`-o`, `--prefix`, `--track`) must differ from every file that is
+read and from each other, whatever path names them (links, `..`): a usage
+error. Inputs are opened before any output file is created, so an input that
+cannot be opened leaves existing files alone.
+
+`-f ucsc` holds statistics and is therefore rejected with `annotate
+--chrom-sizes`.
+
 Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 
 ---
@@ -849,6 +862,7 @@ Exit codes: `0` ok, `1` runtime/data error, `2` usage error (clap default).
 | CLI | `clap` (derive) |
 | Parallelism | `rayon` (binary, and core/io for chunking, §8.4), `crossbeam-channel` |
 | FASTA parsing | `needletail` |
+| Decompression | `flate2`, `bzip2`, `liblzma`, `zstd` (approved 2026-12-25; `cpgisle-io` only; before that used through `needletail`, which reads only the first stream of bzip2 and xz files) |
 | BGZF (bgzip input with `.gzi`, bgzip output) | `noodles-bgzf` (pinned for MSRV 1.85, §9) |
 | Indexed FASTA (`.fai`), 2bit | own readers (§9) |
 | Big files | `bigtools` (M5+) |
@@ -902,6 +916,10 @@ browser.
   changed from their defaults. Results: messages,
   a feature table, a per-contig plot (features and binned GC / obs/exp), and
   downloads.
+- **Crashes.** Errors in the data come back as results. An exception from the
+  module (out of memory) leaves it unusable, so the worker reports `crashed`
+  and the page starts a new worker; the files stay on the page
+  (`crates/cpgisle-web/tests/worker_crash.mjs`).
 - **Build.** `cargo build -p cpgisle-web --target wasm32-unknown-unknown`,
   then `wasm-bindgen --target web` (CLI version pinned to the crate version),
   by `scripts/build_web.sh`; `scripts/build_site.sh` puts the app under

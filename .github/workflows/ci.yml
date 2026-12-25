@@ -64,5 +64,6 @@ jobs:
       - run: cargo build --release -p cpgisle
       # The wasm build against the CLI, byte for byte (Node).
       - run: node crates/cpgisle-web/tests/smoke.mjs target/web target/release/cpgisle
+      - run: node crates/cpgisle-web/tests/worker_crash.mjs target/web
       # The website with the app under app/; internal link check.
       - run: scripts/build_site.sh
