@@ -36,14 +36,12 @@ use cpgisle_io::input::bed::{IslandBed, read_chrom_sizes, read_islands};
 use cpgisle_io::output::profile::{BedGraph, ProfileFormat, ProfileTsv};
 use cpgisle_io::output::stats::StatsWriter;
 use cpgisle_io::output::track::render_track;
-use cpgisle_io::output::{
-    BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, kind_file_part, new_writer,
-};
+use cpgisle_io::output::{BgzfOutput, FeatureWriter, SplitWriter, is_bgzip_path, new_writer};
 use crossbeam_channel::Receiver;
 use indicatif::ProgressBar;
 use tracing::{debug, info, warn};
 
-use crate::feed::{Event, Inputs, Work, produce, resolve_selection};
+use crate::feed::{Event, Inputs, Work, open_all, produce, resolve_selection};
 use crate::progress;
 use cpgisle::config::{
     AnnotateConfig, ContigSelection, FitMethod, HmmFitConfig, KmerCounting, OutputConfig,
@@ -327,9 +325,10 @@ fn map_contigs<T: Send>(
 ) -> anyhow::Result<Vec<T>> {
     let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<T>)>();
     let cancel = AtomicBool::new(false);
+    let sources = open_all(src)?;
     let mut events: Vec<(u64, Event<T>)> = std::thread::scope(|s| {
         let cancel = &cancel;
-        s.spawn(move || produce(src, sel, required, pool, &tx, cancel, process));
+        s.spawn(move || produce(src, sources, sel, required, pool, &tx, cancel, process));
         rx.iter().collect()
     });
     events.sort_unstable_by_key(|(seq_no, _)| *seq_no);
@@ -438,11 +437,7 @@ fn open_writer(o: &OutputConfig, threads: usize) -> anyhow::Result<Box<dyn Featu
         OutputTarget::Prefix(prefix) => {
             let mut parts = Vec::with_capacity(o.kinds.len());
             for &kind in &o.kinds {
-                let path = PathBuf::from(format!(
-                    "{prefix}.{}.{}",
-                    kind_file_part(kind),
-                    o.format.extension()
-                ));
+                let path = o.prefix_file(prefix, kind);
                 let out = open_output(Some(&path), threads)?;
                 parts.push((
                     kind,
@@ -471,6 +466,7 @@ struct Job<'a> {
 /// Read, process and write every selected contig with the threaded
 /// pipeline (module docs).
 fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
+    let sources = open_all(job.src)?;
     let mut writer = open_writer(job.output, pool.current_num_threads())?;
     writer.begin().context("writing output")?;
     let mut track = match job.track {
@@ -509,7 +505,9 @@ fn run_contigs(job: &Job, pool: &rayon::ThreadPool) -> anyhow::Result<()> {
         let cancel = &cancel;
         let (src, selection) = (job.src, job.selection);
         s.spawn(move || {
-            produce(src, selection, required, pool, &event_tx, cancel, &process);
+            produce(
+                src, sources, selection, required, pool, &event_tx, cancel, &process,
+            );
         });
         let summary = collect(
             &event_rx,
@@ -678,6 +676,7 @@ pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
         chunk_size: cfg.chunk_size,
         keep_original: false,
     };
+    let sources = open_all(&src)?;
     // One renderer per output file; workers render every contig for each.
     let threads = pool.current_num_threads();
     let bedgraph = |m| -> Box<dyn ProfileFormat> {
@@ -705,7 +704,7 @@ pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
         ProfileOutput::BedGraphPrefix(prefix) => {
             let mut v = Vec::new();
             for &m in &cfg.metrics {
-                let path = PathBuf::from(format!("{prefix}.{}.bedgraph", m.cli_name()));
+                let path = ProfileConfig::prefix_file(prefix, m);
                 v.push((bedgraph(m), open_output(Some(&path), threads)?));
             }
             v
@@ -742,7 +741,7 @@ pub fn profile_run(cfg: &ProfileConfig) -> anyhow::Result<()> {
     let result = std::thread::scope(|s| {
         let cancel = &cancel;
         let (src, selection, pool) = (&src, &selection, &pool);
-        s.spawn(move || produce(src, selection, &[], pool, &tx, cancel, &process));
+        s.spawn(move || produce(src, sources, selection, &[], pool, &tx, cancel, &process));
         let r = collect_profiles(&rx, &mut sinks, params.window);
         if r.is_err() {
             cancel.store(true, Ordering::Relaxed);
@@ -873,9 +872,10 @@ fn pre_pass<T: Send>(
 ) -> anyhow::Result<Vec<T>> {
     let (tx, rx) = crossbeam_channel::unbounded::<(u64, Event<T>)>();
     let cancel = AtomicBool::new(false);
+    let sources = open_all(src)?;
     let mut events: Vec<(u64, Event<T>)> = std::thread::scope(|s| {
         let cancel = &cancel;
-        s.spawn(move || produce(src, sel, &[], pool, &tx, cancel, process));
+        s.spawn(move || produce(src, sources, sel, &[], pool, &tx, cancel, process));
         rx.iter().collect()
     });
     events.sort_unstable_by_key(|(seq_no, _)| *seq_no);

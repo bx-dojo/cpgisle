@@ -2378,3 +2378,256 @@ fn max_kmer_copies_usage_errors() {
             .stderr(predicate::str::contains(message));
     }
 }
+
+// --- input and output files -----------------------------------------------
+
+/// A directory with `g.fa` (and its index), `i.bed` and `sizes`.
+fn file_dir() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().unwrap();
+    fs::copy(fixture("genome.fa"), dir.path().join("g.fa")).unwrap();
+    fs::copy(fixture("genome.fa.fai"), dir.path().join("sizes")).unwrap();
+    fs::write(dir.path().join("i.bed"), "g1\t100\t400\n").unwrap();
+    fs::write(dir.path().join("names"), "g1\n").unwrap();
+    dir
+}
+
+/// Every file of a directory with its content.
+fn snapshot(dir: &std::path::Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.is_file())
+        .map(|p| (p.clone(), fs::read(&p).unwrap()))
+        .collect();
+    files.sort();
+    files
+}
+
+/// An output that is also an input, or two outputs in one file: a usage
+/// error, and no file is touched.
+#[test]
+fn outputs_must_not_overwrite_inputs_or_each_other() {
+    let dir = file_dir();
+    let at = |name: &str| dir.path().join(name);
+    fs::write(at("p.gc.bedgraph"), fs::read(at("g.fa")).unwrap()).unwrap();
+    fs::write(at("p.islands.bed"), fs::read(at("g.fa")).unwrap()).unwrap();
+    fs::hard_link(at("g.fa"), at("hard.fa")).unwrap();
+    fs::create_dir(at("sub")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(at("g.fa"), at("link.fa")).unwrap();
+    let before = snapshot(dir.path());
+    let read = "is also read as";
+    let twice = "two outputs would be written to the same file";
+    for (args, msg) in [
+        ("detect ucsc g.fa -o g.fa", read),
+        ("detect ucsc g.fa -o ./sub/../g.fa", read),
+        ("detect ucsc g.fa -o hard.fa", read),
+        #[cfg(unix)]
+        ("detect ucsc link.fa -o g.fa", read),
+        ("detect ucsc sizes g.fa -o g.fa", read),
+        ("detect ucsc p.islands.bed --prefix p", read),
+        ("detect ucsc g.fa --contigs-file names -o names", read),
+        ("detect hmm g.fa -o o.bed --track g.fa", read),
+        ("detect hmm g.fa --params names -o names", read),
+        ("annotate --islands i.bed --genome g.fa -o i.bed", read),
+        ("annotate --islands i.bed --genome g.fa -o g.fa", read),
+        (
+            "annotate --islands i.bed --chrom-sizes sizes -o sizes",
+            read,
+        ),
+        ("stats g.fa -o g.fa", read),
+        ("profile g.fa -o g.fa", read),
+        (
+            "profile p.gc.bedgraph --metric gc -f bedgraph --prefix p",
+            read,
+        ),
+        ("hmm-fit --genome g.fa --islands i.bed -o i.bed", read),
+        ("detect hmm g.fa -o t.bed --track t.bed", twice),
+        ("detect hmm g.fa -o t.bed --track ./sub/../t.bed", twice),
+        (
+            "detect hmm g.fa --shores --prefix t --track t.shores.bed",
+            twice,
+        ),
+    ] {
+        cpgisle()
+            .current_dir(dir.path())
+            .args(args.split(' '))
+            .assert()
+            .code(2)
+            .stdout("")
+            .stderr(predicate::str::contains(msg));
+        assert!(snapshot(dir.path()) == before, "{args} changed a file");
+    }
+    // Different files in the same run, and shared devices, are fine.
+    cpgisle()
+        .current_dir(dir.path())
+        .args(["detect", "hmm", "g.fa", "-o", "t.bed", "--track", "t.bg"])
+        .assert()
+        .success();
+    #[cfg(unix)]
+    cpgisle()
+        .current_dir(dir.path())
+        .args([
+            "detect",
+            "hmm",
+            "g.fa",
+            "-o",
+            "/dev/null",
+            "--track",
+            "/dev/null",
+        ])
+        .assert()
+        .success();
+}
+
+/// A mistyped or unreadable input must not empty the results of an earlier
+/// run.
+#[test]
+fn existing_results_survive_an_input_that_cannot_be_opened() {
+    let dir = file_dir();
+    fs::write(dir.path().join("res.bed"), "earlier results\n").unwrap();
+    fs::write(dir.path().join("res.gc.bedgraph"), "earlier results\n").unwrap();
+    fs::write(dir.path().join("res.islands.bed"), "earlier results\n").unwrap();
+    let before = snapshot(dir.path());
+    for args in [
+        "detect ucsc typo.fa -o res.bed",
+        "detect ucsc g.fa typo.fa --prefix res",
+        "detect ucsc names -o res.bed",
+        "detect hmm typo.fa -o new.bed --track res.bed",
+        "detect ucsc --max-kmer-copies 3 typo.fa -o res.bed",
+        "detect cpgcluster --stats-scope genome typo.fa -o res.bed",
+        "annotate --islands i.bed --genome typo.fa -o res.bed",
+        "annotate --islands typo.bed --genome g.fa -o res.bed",
+        "annotate --islands i.bed --chrom-sizes typo -o res.bed",
+        "stats typo.fa -o res.bed",
+        "profile typo.fa -o res.bed",
+        "profile typo.fa -f bedgraph --metric gc --prefix res",
+        "hmm-fit --genome typo.fa --islands i.bed -o res.bed",
+    ] {
+        cpgisle()
+            .current_dir(dir.path())
+            .args(args.split(' '))
+            .assert()
+            .code(1)
+            .stdout("");
+        assert!(snapshot(dir.path()) == before, "{args} changed a file");
+    }
+}
+
+#[test]
+fn annotate_ucsc_format_needs_the_genome() {
+    let dir = file_dir();
+    let run = |args: &str| {
+        cpgisle()
+            .current_dir(dir.path())
+            .args(["annotate", "--islands", "i.bed", "-f", "ucsc"])
+            .args(args.split(' '))
+            .assert()
+    };
+    run("--chrom-sizes sizes")
+        .code(2)
+        .stderr(predicate::str::contains("need the sequence; use --genome"));
+    run("--genome g.fa")
+        .success()
+        .stdout(predicate::str::contains("\tg1\t100\t400\tCpG: "));
+}
+
+/// An index made before the file changed: added and renamed sequences.
+#[test]
+fn outdated_fai_index_exits_1() {
+    let dir = file_dir();
+    fs::copy(fixture("genome.fa.fai"), dir.path().join("g.fa.fai")).unwrap();
+    let text = fs::read_to_string(fixture("genome.fa")).unwrap();
+    for (edited, why) in [
+        (format!("{text}>new\nACGT\n"), "not in the index"),
+        (
+            text.replacen(">g2", ">h2", 1),
+            "its name in the file is 'h2'",
+        ),
+    ] {
+        fs::write(dir.path().join("g.fa"), edited).unwrap();
+        for threads in ["1", "8"] {
+            cpgisle()
+                .current_dir(dir.path())
+                .args(["detect", "ucsc", "g.fa", "--threads", threads])
+                .assert()
+                .code(1)
+                .stderr(
+                    predicate::str::contains(why)
+                        .and(predicate::str::contains("rebuild the index")),
+                );
+        }
+    }
+}
+
+/// Input through a pipe path (`<(…)`, `/dev/stdin`) equals the file's, and
+/// runs that read more than once refuse it.
+#[cfg(unix)]
+#[test]
+fn pipe_paths_are_read_like_files() {
+    let pipe = |args: &[&str], file: &str| {
+        cpgisle()
+            .args(args)
+            .write_stdin(fs::read(fixture(file)).unwrap())
+            .assert()
+    };
+    let args = |input: &str, threads: &str| {
+        let a = [
+            "detect",
+            "ucsc",
+            "--no-header",
+            "-f",
+            "tsv",
+            "--threads",
+            threads,
+            input,
+        ];
+        a.map(str::to_owned)
+    };
+    let want = cpgisle()
+        .args(args(fixture("genome.fa").to_str().unwrap(), "1"))
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(want.contains(&b'\n'), "no islands found");
+    for threads in ["1", "8"] {
+        let a = args("/dev/stdin", threads);
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        for file in ["genome.fa", "genome.fa.gz", "genome.fa.bz2", "genome.fa.xz"] {
+            pipe(&a, file).success().stdout(want.clone());
+        }
+    }
+    pipe(&["detect", "ucsc", "/dev/stdin"], "genome.2bit")
+        .code(1)
+        .stderr(predicate::str::contains("a pipe is not supported"));
+    for a in [
+        &["detect", "ucsc", "--max-kmer-copies", "3", "/dev/stdin"][..],
+        &[
+            "detect",
+            "cpgcluster",
+            "--stats-scope",
+            "genome",
+            "/dev/stdin",
+        ],
+        &["hmm-fit", "--baum-welch", "--genome", "/dev/stdin"],
+    ] {
+        pipe(a, "genome.fa")
+            .code(2)
+            .stderr(predicate::str::contains("pipe"));
+    }
+}
+
+/// A last record without sequence is an empty contig, as anywhere else in the
+/// file.
+#[test]
+fn empty_last_record_is_a_contig() {
+    let text = fs::read_to_string(fixture("multi.fa")).unwrap();
+    for threads in ["1", "8"] {
+        cpgisle()
+            .args(["stats", "--no-header", "--threads", threads, "-"])
+            .write_stdin(format!("{text}>last\n"))
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("\nlast\t0\t"));
+    }
+}
