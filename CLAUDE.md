@@ -63,6 +63,7 @@ scripts/simulate_islands.py markov|genome …  # M7: synthetic genome + truth BE
 scripts/bench_genome.sh [THREADS...]         # hg38 wall time (hyperfine) + peak RSS + determinism
 scripts/build_web.sh                         # M9: web app (wasm32 + wasm-bindgen CLI, pinned version) → target/web
 node crates/cpgisle-web/tests/smoke.mjs target/web target/release/cpgisle  # wasm output == CLI output
+node crates/cpgisle-web/tests/worker_crash.mjs target/web  # the page's worker reports a crash of the module
 scripts/build_site.sh                        # website (mdBook) → target/book (+ app/ from target/web) + link check
 EMBOSS_BIN=… scripts/bench_tools.sh          # M8: speed/agreement vs cpg_lh, CpGIScan, marceelrf/cpg, EMBOSS, CpGcluster.pl
 ```
