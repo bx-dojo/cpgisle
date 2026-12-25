@@ -1266,7 +1266,8 @@ fn check_files(read: &[&PathBuf], outputs: &[PathBuf]) -> Result<(), UsageError>
 }
 
 /// True if both paths name the same regular file, whether or not it exists
-/// yet. Devices and pipes (`/dev/null`) can be shared.
+/// yet. Devices and pipes (`/dev/null`) can be shared. Hard links are not
+/// recognised on Windows, where the standard library cannot identify files.
 fn same_file(a: &Path, b: &Path) -> bool {
     if a.as_os_str() == "-" || b.as_os_str() == "-" {
         return false;
