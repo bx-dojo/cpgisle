@@ -10,6 +10,7 @@
 //! | FASTA, gzip/bzip2/xz/zstd, stdin | none | [`FastaReader`] (sequential) |
 
 pub mod bed;
+mod decompress;
 pub mod fai;
 pub mod fasta;
 pub mod sniff;
@@ -219,8 +220,18 @@ pub fn is_bgzf(head: &[u8]) -> bool {
         && head[14..16] == [2, 0]
 }
 
+/// True if `path` can be read only once, front to back: standard input (`-`),
+/// or a pipe such as `<(zcat x.fa.gz)`.
+pub fn reads_once(path: &Path) -> bool {
+    path.as_os_str() == "-"
+        || path == Path::new("/dev/stdin")
+        || path.starts_with("/dev/fd")
+        || std::fs::metadata(path).is_ok_and(|m| !m.is_file() && !m.is_dir())
+}
+
 /// Open an input (`-` = standard input) with the best available reader (see
-/// the module docs).
+/// the module docs). The file is opened once unless it has an index or is
+/// 2bit, so pipes work too.
 ///
 /// # Errors
 /// If the file cannot be opened, its content does not match `format`, or an
@@ -236,16 +247,21 @@ pub fn open_source(path: &Path, format: InputFormat) -> Result<Source, IoError> 
         }
         return FastaReader::open(path, format).map(Source::Stream);
     }
+    let mut file = File::open(path).map_err(|source| IoError::Open {
+        path: name.clone(),
+        source,
+    })?;
     let mut head = Vec::with_capacity(16);
-    File::open(path)
-        .map_err(|source| IoError::Open {
-            path: name.clone(),
-            source,
-        })?
-        .take(16)
-        .read_to_end(&mut head)?;
+    (&mut file).take(16).read_to_end(&mut head)?;
     let sniffed = sniff(&head);
+    let once = reads_once(path);
     match (format, sniffed) {
+        (InputFormat::Auto | InputFormat::TwoBit, Sniffed::TwoBit) if once => {
+            return Err(IoError::Unsupported {
+                input: name,
+                msg: "2bit input needs random access; a pipe is not supported".into(),
+            });
+        }
         (InputFormat::Auto | InputFormat::TwoBit, Sniffed::TwoBit) => {
             return Ok(Source::Indexed(Box::new(twobit::TwoBitFile::open(path)?)));
         }
@@ -258,7 +274,7 @@ pub fn open_source(path: &Path, format: InputFormat) -> Result<Source, IoError> 
         _ => {}
     }
     let fai = with_suffix(path, ".fai");
-    if fai.is_file() {
+    if !once && fai.is_file() {
         if sniffed == Sniffed::Fasta {
             return Ok(Source::Indexed(Box::new(fai::IndexedFasta::open(
                 path, &fai,
@@ -271,7 +287,8 @@ pub fn open_source(path: &Path, format: InputFormat) -> Result<Source, IoError> 
             )?)));
         }
     }
-    FastaReader::open(path, format).map(Source::Stream)
+    let stream = Box::new(io::Cursor::new(head).chain(file));
+    FastaReader::from_reader(stream, &name, format).map(Source::Stream)
 }
 
 /// Open an input that is not a file on disk (e.g. a browser `File` in
@@ -406,6 +423,39 @@ mod tests {
         let fa = Box::new(PathSource::new(&data.join("genome.fa")));
         let e = open_byte_source(fa, InputFormat::TwoBit).unwrap_err();
         assert!(e.to_string().contains("not a 2bit file"), "{e}");
+    }
+
+    /// A path that can be read only once, such as `<(cat x.fa)`.
+    #[cfg(unix)]
+    #[test]
+    fn reads_a_named_pipe() {
+        let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/data");
+        let dir = tempfile::tempdir().unwrap();
+        let pipe = dir.path().join("pipe");
+        let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(made.unwrap().success());
+        assert!(reads_once(&pipe) && reads_once(Path::new("-")));
+        // Files in shared memory are ordinary files.
+        assert!(reads_once(Path::new("/dev/stdin")) && !reads_once(Path::new("/dev/shm/x.fa")));
+        assert!(!reads_once(&data.join("genome.fa")) && !reads_once(Path::new("missing.fa")));
+        let feed = |file: &str| {
+            let (bytes, pipe) = (std::fs::read(data.join(file)).unwrap(), pipe.clone());
+            std::thread::spawn(move || {
+                // The reader may close the pipe early (2bit).
+                let _ = std::fs::write(pipe, bytes);
+            })
+        };
+        let (_, want) = records(&data.join("genome.fa"), InputFormat::Auto);
+        for file in ["genome.fa", "genome.fa.gz", "genome.fa.bz2"] {
+            let writer = feed(file);
+            let got = records(&pipe, InputFormat::Auto);
+            assert_eq!(got, (false, want.clone()), "{file}");
+            writer.join().unwrap();
+        }
+        let writer = feed("genome.2bit");
+        let e = open_source(&pipe, InputFormat::Auto).unwrap_err();
+        assert!(e.to_string().contains("a pipe is not supported"), "{e}");
+        writer.join().unwrap();
     }
 
     #[test]

@@ -16,17 +16,21 @@ categories = ["science", "parser-implementations"]
 default = ["xz", "zstd"]
 # xz- and zstd-compressed FASTA input. Both are C libraries; without them the
 # crate is pure Rust and builds for wasm32 (cpgisle-web, DESIGN §16).
-xz = ["needletail/xz2"]
-zstd = ["needletail/zstd"]
+xz = ["dep:liblzma"]
+zstd = ["dep:zstd"]
 
 [dependencies]
 cpgisle-core.workspace = true
+bzip2.workspace = true
+flate2.workspace = true
+liblzma = { workspace = true, optional = true }
 needletail.workspace = true
 noodles-bgzf.workspace = true
 rayon.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 toml.workspace = true
+zstd = { workspace = true, optional = true }
 
 [dev-dependencies]
 insta.workspace = true

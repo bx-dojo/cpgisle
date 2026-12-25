@@ -325,8 +325,11 @@ dependencies = [
 name = "cpgisle-io"
 version = "0.5.0"
 dependencies = [
+ "bzip2",
  "cpgisle-core",
+ "flate2",
  "insta",
+ "liblzma",
  "needletail",
  "noodles-bgzf",
  "proptest",
@@ -336,6 +339,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "toml",
+ "zstd",
 ]
 
 [[package]]
@@ -719,11 +723,7 @@ checksum = "e7006e7818634c2f9d91cf2a763eb4c8b85389a817b814384c9ccccc951cd086"
 dependencies = [
  "buffer-redux",
  "bytecount",
- "bzip2",
- "flate2",
- "liblzma",
  "memchr",
- "zstd",
 ]
 
 [[package]]
