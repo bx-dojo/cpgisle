@@ -269,7 +269,7 @@ impl CpgBackground {
     /// CpG success probability `p = N_s / n_is`; `None` without CpGs.
     #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
     pub fn cpg_probability(&self) -> Option<f64> {
-        (self.cpg > 0 && self.independent > 0).then(|| self.cpg as f64 / self.independent as f64)
+        (self.cpg > 0 && self.independent > 0).then_some(self.cpg as f64 / self.independent as f64)
     }
 }
 
@@ -383,7 +383,7 @@ impl CompositionSummary {
     #[allow(clippy::cast_precision_loss)] // counts are far below 2^52
     pub fn new(k: &Composition, distances: &DistanceHistogram, formula: ObsExpFormula) -> Self {
         let acgt = k.length - k.n;
-        let frac = |x: u64| (acgt > 0).then(|| x as f64 / acgt as f64);
+        let frac = |x: u64| (acgt > 0).then_some(x as f64 / acgt as f64);
         Self {
             acgt,
             gc_fraction: frac(k.c + k.g),

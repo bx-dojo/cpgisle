@@ -109,7 +109,7 @@ pub fn parse_chrom_sizes(input: impl BufRead, name: &str) -> Result<Vec<(String,
 /// Open a file (`-` = standard input).
 fn open(path: &Path) -> Result<Box<dyn BufRead>, IoError> {
     if path.as_os_str() == "-" {
-        return Ok(Box::new(BufReader::new(io::stdin().lock())));
+        return Ok(Box::new(io::stdin().lock()));
     }
     let f = File::open(path).map_err(|source| IoError::Open {
         path: path.display().to_string(),

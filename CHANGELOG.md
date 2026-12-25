@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-25
+
+Optional filter on the k-mer copy number, to drop islands in repeats.
+
 ### Added
 - `--max-kmer-copies N` for `detect` and `annotate --genome`: keep only islands
   with a k-mer copy number of at most `N` (3 to 5 is a good start). Off by
@@ -179,7 +183,8 @@ multithreading.
 - Contig selection: `--contigs`, `--contigs-file`, `--exclude-regex`,
   `--min-contig-length`; `--progress`.
 
-[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/bx-dojo/cpgisle/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.5.0
 [0.4.0]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.4.0
 [0.3.2]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.2
 [0.3.1]: https://github.com/bx-dojo/cpgisle/releases/tag/v0.3.1

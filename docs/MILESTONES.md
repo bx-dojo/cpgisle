@@ -265,4 +265,6 @@ detectors; with shores, shelves, open sea and clusters the features equal those
 of the recipe in USAGE; default output unchanged.
 **Met 2026-12-23**: all fifteen reference counts and all features
 agree (`docs/validation/kmer_filter_m11.md`); hg38 `ucsc` at 16 threads takes
-15 s, about 1 s more with shores and shelves (BENCHMARKS M11).
+15 s, about 1 s more with shores and shelves (BENCHMARKS M11). Released in
+**0.5.0** (`release/0.5.0`), to be checked by cpgisle-analyses on hg38, with and
+without `-q`.
