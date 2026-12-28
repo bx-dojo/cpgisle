@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- Documentation: `kmer_copies` is presented as an annotation of the sequence
+  (likely a repeat or not), and `--max-kmer-copies` as one use of it. The user
+  guide and the help text no longer recommend the filter in general: it helps
+  clearly in human, zebrafish and frog, hardly in chicken, and at a cost in
+  platypus. The earlier advice, based on three species, was too general.
+
 ## [0.5.1] - 2026-12-25
 
 Fixes from a review of the whole source code. Two of them concern lost data:
