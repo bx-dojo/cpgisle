@@ -252,8 +252,39 @@ soft-masking.
 - The input is read twice, so it cannot be standard input, and the features
   are written at the end.
 
-**Filtering.** `--max-kmer-copies N` keeps only the islands with a copy number
-of at most `N`, for `detect` and `annotate --genome`:
+**Reading `kmer_copies`.** The copy number describes the sequence: whether the
+island is likely a repeat. It does not say whether the island is methylated,
+which depends on the species, the tissue and the developmental stage and has to
+be measured. Three classes are enough for most purposes:
+
+| `kmer_copies` | class | meaning |
+|---|---|---|
+| ≤ 5 | `unique` | the sequence occurs once, or a few times at most |
+| > 5 to 100 | `low_copy_repeat` | it occurs several times, for example in duplicated genes |
+| > 100 | `high_copy_repeat` | it occurs very often, as in common repeats |
+
+The limits are a convention, not a fitted result: the values form a continuous
+scale. The median can be a half value, so 5.5 is a `low_copy_repeat`. cpgisle
+does not write the class; this adds it as a last column to the table from the
+command above:
+
+```bash
+awk -F'\t' -v OFS='\t' '
+  /^##/ { print; next }
+  /^#/  { for (i = 1; i <= NF; i++) if ($i == "kmer_copies") c = i
+          print $0, "copy_class"; next }
+  { k = "high_copy_repeat"
+    if ($c <= 100) k = "low_copy_repeat"
+    if ($c <= 5) k = "unique"
+    if ($c == ".") k = "."
+    print $0, k }
+' islands.tsv > islands_class.tsv
+```
+
+**Filtering.** Annotating keeps every island and leaves the decision to you.
+Filtering is one use of the copy number: `--max-kmer-copies N` keeps only the
+islands with a copy number of at most `N`, for `detect` and
+`annotate --genome`:
 
 ```bash
 cpgisle detect ucsc --max-kmer-copies 5 --shores -o islands.bed \
@@ -273,15 +304,31 @@ cpgisle detect ucsc --max-kmer-copies 5 --shores -o islands.bed \
   clusters are requested.
 - The score track of `detect hmm --track` is not filtered.
 
-**Choosing N.** Start with 3 to 5; the lower one is stricter. Both work in human,
-mouse and zebrafish. A cut-off of 1 is too strict: it drops more than half of the
-experimentally supported islands in human. Look at the distribution of
-`kmer_copies` first (`--measures kmer -f tsv`).
+**Does it help?** The filter always removes repeated sequence, which can be
+useful in itself, for example when short reads cannot be placed there. Passing it
+means "not repeated", not "a real island". Whether the islands left are more
+often non-methylated depends on the species. In seven vertebrates, islands were
+compared with regions that experiments found non-methylated; "confirmed" islands
+overlap such a region:
 
-Passing the filter means "not repeated", not "a real island". How much it helps
-depends on the detector and the genome. At `N` = 5, the share of islands that
-overlap experimentally non-methylated regions, before → after, and in brackets
-the share of the overlapping islands that is kept:
+| species | does a cut-off of 3 to 5 raise the share of confirmed islands? |
+|---|---|
+| human, zebrafish, frog | yes, clearly |
+| mouse, lizard | yes, but the experiment (Bio-CAP) could not measure most of the islands removed, so they may or may not be methylated |
+| chicken | hardly: there is almost nothing to remove |
+| platypus | a little, but it loses many confirmed islands: 20–40% at `N` = 3 and 16–31% at `N` = 5, depending on the detector |
+
+For any other species, no rule we know of tells in advance. Compare with
+methylation data if there are any; otherwise annotate instead of filtering.
+
+**Choosing N.** Look at the distribution of `kmer_copies` first
+(`--measures kmer -f tsv`). Where the filter helps, 3 to 5 is a good start; the
+lower one is stricter. A cut-off of 1 is too strict: it drops more than half of
+the confirmed islands in human.
+
+How much it helps also depends on the detector. At `N` = 5, the share of islands
+that are confirmed, before → after, and in brackets the share of the confirmed
+islands that is kept, in two of the species with a clear gain:
 
 | detector | hg38 | danRer7 |
 |---|---|---|
@@ -291,14 +338,13 @@ the share of the overlapping islands that is kept:
 | `cpgcluster` | 0.29 → 0.52 (92%) | 0.13 → 0.37 (82%) |
 | `hmm` | 0.40 → 0.54 (97%) | 0.15 → 0.44 (80%) |
 
-In danRer7, 54% of the `ucsc` islands kept are still outside the experimental
-regions. Those experiments cover a limited set of tissues, so an island outside
-their regions is not necessarily a false one.
+In danRer7, 54% of the `ucsc` islands kept are still not confirmed. The
+experiments cover a limited set of tissues, so an island outside their regions is
+not necessarily a false one.
 
-Limits: this was tested only in human, mouse and zebrafish. In a polyploid
-genome, or an assembly with many duplicated or uncollapsed sequences, real
-islands may occur in several copies, and 5 may be too strict. We expect this but
-have not tested it.
+Limits: in a polyploid genome, or an assembly with many duplicated or uncollapsed
+sequences, real islands may occur in several copies, and 5 may be too strict. We
+expect this but have not tested it.
 
 In a paper, state the cut-off, the cpgisle version, and which sequences were left
 out of the counts. `tsv`, `gff3` and `json` output records all three at the start
@@ -308,7 +354,9 @@ out of the counts. `tsv`, `gff3` and `json` output records all three at the star
 non-methylated islands have the lower contrast for most detectors, in zebrafish
 the higher.
 
-Definitions and evaluation: [ALGORITHMS.md](ALGORITHMS.md) §8.
+Definitions: [ALGORITHMS.md](ALGORITHMS.md) §8. Evaluation, species by species:
+[Copy number](https://bx-dojo.github.io/cpgisle-analyses/copy-number.html) on the
+comparisons website.
 
 ## Output formats
 

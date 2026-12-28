@@ -472,6 +472,17 @@ regions cover a limited set of tissues, so an island outside them is not
 necessarily a false one, and these precisions are probably too low. `≤ 1` is
 too strict: it drops more than half of the labelled human islands.
 
+These cut-offs are not general. Four more species of the Bio-CAP study were
+tested on 2026-12-26 with criteria fixed before the run (cpgisle-analyses
+`reports/new-species.md`). The cut-offs 3 and 5 meet them in lizard (anoCar2) and
+frog (xenTro3). They fail in chicken (galGal3), where few islands are repeated,
+and in platypus (ornAna1), where `≤ 3` loses 20–40% and `≤ 5` 16–31% of the
+labelled islands, depending on the detector. Among the islands on which Bio-CAP
+could place its reads they still hold in zebrafish and frog, but not in mouse and
+lizard, so there the gain can be an effect of the experiment. The measure
+therefore describes the sequence (likely a repeat or not), and the filter is one
+optional use of it.
+
 `--max-kmer-copies N` keeps the islands with `kmer_copies ≤ N` and drops those
 without a value (DESIGN §7.5; decision 2026-12-23, replacing that of 2026-12-22
 against a filter option). There is no default cut-off. One learned per run
